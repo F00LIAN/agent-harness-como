@@ -9,7 +9,7 @@ Target tree. Create `src/` subpackages **at their step** — never pre-create em
 ```
 .
 ├── AGENTS.md / CLAUDE.md          # this memory file (+ Claude Code import)
-├── pyproject.toml                 # uv + hatchling; deps grow per step
+├── pyproject.toml                 # hatchling; deps grow per step
 ├── Makefile                       # install / test / lint / format / pre-commit / build / ci
 ├── .pre-commit-config.yaml        # format + lint (commit) · unit tests (push)
 ├── .env.example                   # config & secrets surface

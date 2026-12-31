@@ -2,7 +2,7 @@
 
 :func:`assemble_skills_catalog` is the cheap **menu** half of progressive disclosure: it
 advertises each skill's ``name`` + one-line ``description`` every turn, while the
-:mod:`decode.tools.skills` dispatcher returns a skill's full ``body`` on demand. Returns ``""``
+:mod:`como.tools.skills` dispatcher returns a skill's full ``body`` on demand. Returns ``""``
 when there are no skills — the same contract as :func:`assemble_memory`, so the factory hook
 then contributes nothing. Sync, like the loader and the memory service (ADR-0004 §11).
 """

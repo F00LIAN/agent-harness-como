@@ -229,8 +229,8 @@ class Settings(BaseSettings):
     # backend is a friendly startup / pre-flight error (presence, not correctness).
     sandbox_mode: Literal["none", "docker", "modal"] = "none"
     # The worker image (docker pulls it; modal maps it via ``Image.from_registry``). Must include
-    # ``bash``. The uv variant of python-slim means both sandboxes run python via ``uv`` out of the
-    # box (skill payloads say ``uv run …``). git is NOT in the slim base, so each backend adds it.
+    # ``bash``. The slim Python image gives both sandboxes a Python interpreter. Skill payloads
+    # use ``.venv/bin/python`` on the host. git is NOT in the slim base, so each backend adds it.
     sandbox_image: str = "ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
     # The git identity preconfigured in the sandbox so a model ``git commit`` succeeds. Defaults to
     # the same identity the hand-back stamps its capture commit with (``sandbox/handback.py``);

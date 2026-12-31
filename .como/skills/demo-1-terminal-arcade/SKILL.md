@@ -4,12 +4,15 @@ description: Demo skill that builds a colorful, playable terminal Snake game in 
 ---
 
 Build a playable, **colorful** game of Snake that runs in the terminal, as a single self-contained
-Python file `.decode/outputs/snake.py` (unless the human named a different path).
+Python file `.como/outputs/snake.py` (unless the human named a different path).
+
+This project uses a local virtual environment at `.venv`. Do **not** use `uv`. Run Python with
+`.venv/bin/python`. If that interpreter is missing, use `python3`.
 
 ## Constraints
 
 - Pure standard library only — use the built-in `curses` module for rendering and input. Add zero
-  third-party dependencies (nothing that would need `uv add` or `pip install`).
+  third-party dependencies (nothing that would need `pip install`).
 - Keep it small and readable: roughly 250 lines. This is a demo people will read, not just play.
 
 ## Plan first
@@ -46,11 +49,11 @@ and growth → color + HUD → game over → smoke checks) and tick them off as 
 
 `curses` needs a real TTY, so you cannot fully play it headlessly. Iterate like this instead:
 
-1. After each change, syntax-check it: `uv run python -m py_compile .decode/outputs/snake.py`.
+1. After each change, syntax-check it: `.venv/bin/python -m py_compile .como/outputs/snake.py`.
 2. Factor the pure logic — food placement, collision detection, the speed-for-score curve — into
-   small functions and exercise them headlessly with `uv run python -c "..."`. Guard the
+   small functions and exercise them headlessly with `.venv/bin/python -c "..."`. Guard the
    `curses.wrapper(main)` call behind `if __name__ == "__main__":` so importing the module never
    grabs the terminal.
-3. Hand the finished `snake.py` to the human to play with `uv run python .decode/outputs/snake.py`.
+3. Hand the finished `snake.py` to the human to play with `.venv/bin/python .como/outputs/snake.py`.
 
 Report the final file, the controls, and the one-line command to play it.
