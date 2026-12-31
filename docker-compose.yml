@@ -1,0 +1,9 @@
+services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    environment:
+      # Docker binds ::, which turns auth on in Phoenix 21+. Local QA needs unauthenticated OTLP.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "6006:6006" # UI and OTLP HTTP collector
+      - "4317:4317" # OTLP gRPC collector
