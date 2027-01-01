@@ -12,13 +12,14 @@ init_logger()
 
 import asyncio  # noqa: E402  (intentional post-logger import)
 import logging  # noqa: E402
-import os  # noqa: E402
 import subprocess  # noqa: E402
 from pathlib import Path  # noqa: E402
+from shutil import which  # noqa: E402
 
 import click  # noqa: E402
 from pydantic_ai.exceptions import UsageLimitExceeded  # noqa: E402
 
+from como import __version__  # noqa: E402
 from como.agent.context_window import resolve_context_window_detail  # noqa: E402
 from como.agents.loader import load_primary_agent  # noqa: E402
 from como.config.settings import settings  # noqa: E402
@@ -54,17 +55,17 @@ _SANDBOX_DOCKER_UNREACHABLE_MESSAGE = (
     "(see .env.example)."
 )
 
-# Modal credential presence guard — no network call, no ``modal`` import (ADR-0011 §1).
-_SANDBOX_MODAL_NO_CREDENTIALS_MESSAGE = (
-    "como: SANDBOX_MODE=modal but Modal credentials are missing — run `modal token set …` "
-    "(see .env.example)."
+# Cloud Run sandbox CLI presence guard — the CLI exists only inside a --sandbox-launcher container.
+_SANDBOX_GCR_UNAVAILABLE_MESSAGE = (
+    "como: SANDBOX_MODE=gcr but the Cloud Run sandbox CLI is not available — run como on "
+    "Cloud Run with --sandbox-launcher (see .env.example)."
 )
 
 # A --repo/SANDBOX_REPO with SANDBOX_MODE=none is a config error — the isolated Workspace only
 # exists in a sandbox mode (ADR-0012 §3).
 _SANDBOX_REPO_NONE_MODE_MESSAGE = (
     "como: --repo/SANDBOX_REPO clones a repo into the isolated sandbox Workspace, which only exists "
-    "in a sandbox mode — set SANDBOX_MODE=docker or SANDBOX_MODE=modal, or drop --repo/SANDBOX_REPO "
+    "in a sandbox mode — set SANDBOX_MODE=docker or SANDBOX_MODE=gcr, or drop --repo/SANDBOX_REPO "
     "(see .env.example)."
 )
 
@@ -172,25 +173,16 @@ def _docker_daemon_reachable() -> bool:
     return result.returncode == 0
 
 
-def _modal_credentials_present() -> bool:
-    """True if Modal account credentials are present — no network call, no ``modal`` import (ADR-0011 §1).
+def _gcr_sandbox_cli_available() -> bool:
+    """True if the Cloud Run ``sandbox`` CLI is present (ADR-0011 §1).
 
-    Checks auth the way the modal CLI resolves it: the MODAL_TOKEN_ID/MODAL_TOKEN_SECRET env pair
-    (read from ``os.environ`` — they belong to the modal CLI, not como config) or ``~/.modal.toml``.
-    Presence only — a bad token fails at the first sandbox call.
-
-    Third case, ADR-0020 §3: como itself runs INSIDE a Modal container (the Modal Headless App),
-    where neither of those exists — the container authenticates with an
-    ambient identity, and ``modal`` marks that container with its own ``MODAL_IS_REMOTE`` (see
-    ``modal.config._is_remote``). Without this branch a nested-sandbox run is rejected by its own
-    guard on a machine that is, in fact, authenticated. Still env-presence-only, still no ``modal``
-    import (ADR-0011 §1).
+    Presence only: the binary is injected at ``/usr/local/gcp/bin/sandbox`` inside a
+    ``--sandbox-launcher`` container, or may be on ``PATH``. A missing binary means this
+    process is not running where Cloud Run sandboxes can be launched.
     """
-    if os.environ.get("MODAL_TOKEN_ID") and os.environ.get("MODAL_TOKEN_SECRET"):
+    if Path("/usr/local/gcp/bin/sandbox").is_file():
         return True
-    if os.environ.get("MODAL_IS_REMOTE") == "1":
-        return True
-    return (Path.home() / ".modal.toml").exists()
+    return which("sandbox") is not None
 
 
 def _sandbox_config_error() -> str | None:
@@ -204,9 +196,9 @@ def _sandbox_config_error() -> str | None:
         if not _docker_daemon_reachable():
             return _SANDBOX_DOCKER_UNREACHABLE_MESSAGE
         return None
-    if mode == "modal":
-        if not _modal_credentials_present():
-            return _SANDBOX_MODAL_NO_CREDENTIALS_MESSAGE
+    if mode == "gcr":
+        if not _gcr_sandbox_cli_available():
+            return _SANDBOX_GCR_UNAVAILABLE_MESSAGE
         return None
     return None  # ``none``: no probe, byte-identical to the LocalExecutor path.
 
@@ -261,7 +253,7 @@ def _runtime_config_preflight(repo: str | None = None) -> str | None:
 
 
 @click.group(invoke_without_command=True)
-@click.version_option(version=__import__("como").__version__, prog_name="como")
+@click.version_option(version=__version__, prog_name="como")
 @click.option(
     "--resume",
     is_flag=False,
@@ -291,7 +283,7 @@ def _runtime_config_preflight(repo: str | None = None) -> str | None:
     default=None,
     metavar="URL-OR-PATH",
     help="Clone this repo (a URL or a local path) into the isolated sandbox Workspace at launch; "
-    "overrides SANDBOX_REPO. Requires a sandbox mode (SANDBOX_MODE=docker|modal).",
+    "overrides SANDBOX_REPO. Requires a sandbox mode (SANDBOX_MODE=docker|gcr).",
 )
 @click.option(
     "--local",
@@ -397,7 +389,7 @@ def cli(
     default=None,
     metavar="URL-OR-PATH",
     help="Clone this repo (a URL or a local path) into the isolated sandbox Workspace; overrides "
-    "SANDBOX_REPO. Requires a sandbox mode (SANDBOX_MODE=docker|modal).",
+    "SANDBOX_REPO. Requires a sandbox mode (SANDBOX_MODE=docker|gcr).",
 )
 @click.option(
     "--local",
