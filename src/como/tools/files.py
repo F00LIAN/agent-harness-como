@@ -314,6 +314,9 @@ async def _sandbox_glob(backend: SandboxBackend, pattern: str) -> list[str]:
     """
     result = await backend.exec("bash", "-lc", _FIND_ALL_FILES, timeout_s=settings.bash_timeout_s)
     files = _parse_find_output(result.stdout)
+    if result.exit_code != 0 and not files:
+        detail = result.stderr.strip() or result.note or f"exit {result.exit_code}"
+        raise ModelRetry(f"Could not list the working directory: {detail}")
     return sorted(f for f in files if _glob_match(f, pattern))
 
 

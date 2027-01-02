@@ -27,7 +27,9 @@ comoEnv = Literal["local", "dev", "staging", "prod"]
 # preflight prints its one friendly line instead of the provider rejecting the placeholder mid-turn:
 # presence checks (``if not key``) are the only thing standing between a half-filled ``.env`` and a
 # raw 400 on the user's first message.
-_PLACEHOLDER_SECRETS = frozenset({"changeme", "change-me", "your-key-here", "todo", "xxx"})
+_PLACEHOLDER_SECRETS = frozenset(
+    {"changeme", "change-me", "your-key-here", "todo", "xxx"}
+)
 
 # The secret fields the placeholder scrub covers: every one gates a startup presence check.
 _SCRUBBED_SECRET_FIELDS = (
@@ -110,17 +112,20 @@ class Settings(BaseSettings):
     # More on supported models: running_the_code/02_modal_endpoints.md
     modal_endpoint_model: str = "Qwen/Qwen3.6-35B-A3B-FP8"
     modal_proxy_token_id: SecretStr = SecretStr("")  # Modal-Key: wk-... request header
-    modal_proxy_token_secret: SecretStr = SecretStr("")  # Modal-Secret: ws-... request header
+    modal_proxy_token_secret: SecretStr = SecretStr(
+        ""
+    )  # Modal-Secret: ws-... request header
 
     # --- Logging ---
     log_level: str = "INFO"
 
-    # --- Observability: local Phoenix ---
-    # On by default. Export goes to a local Arize Phoenix collector. If Phoenix is not reachable,
-    # init logs one warning and tracing stays off. Export is configured PROGRAMMATICALLY from
-    # these fields — never via global OTEL_* env vars.
+    # --- Observability: Phoenix ---
+    # On by default. Export goes to an Arize Phoenix collector (laptop Docker, or the Cloud Run
+    # Phoenix service). If Phoenix is not reachable, init logs one warning and tracing stays off.
+    # Export is configured PROGRAMMATICALLY from these fields — never via global OTEL_* env vars.
     tracing_enabled: bool = True
     # Phoenix UI + OTLP HTTP base. The exporter appends ``/v1/traces``.
+    # Cloud Run: set this to the Phoenix service URL from scripts/cloud-run-deploy.sh.
     phoenix_collector_endpoint: str = "http://127.0.0.1:6006"
     # DERIVED: ``como-<como_ENV>`` unless explicitly set. The declared default is cosmetic;
     # :meth:`_derive_tracing_project_name` supplies the real one.
@@ -227,9 +232,10 @@ class Settings(BaseSettings):
     # ``sandbox_mode`` selects the ``CommandExecutor`` for the whole process (chosen once at
     # startup); ``none`` (default) keeps the host ``LocalExecutor``, byte-unchanged. An unavailable
     # backend is a friendly startup / pre-flight error (presence, not correctness).
-    sandbox_mode: Literal["none", "docker", "modal"] = "none"
-    # The worker image (docker pulls it; modal maps it via ``Image.from_registry``). Must include
-    # ``bash``. The slim Python image gives both sandboxes a Python interpreter. Skill payloads
+    sandbox_mode: Literal["none", "docker", "gcr"] = "none"
+    # The worker image (docker pulls it). Cloud Run sandboxes reuse the parent container
+    # rootfs, so this image is informational in ``gcr`` mode. Must include ``bash``. The
+    # slim Python image gives the docker sandbox a Python interpreter. Skill payloads
     # use ``.venv/bin/python`` on the host. git is NOT in the slim base, so each backend adds it.
     sandbox_image: str = "ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
     # The git identity preconfigured in the sandbox so a model ``git commit`` succeeds. Defaults to
@@ -250,9 +256,17 @@ class Settings(BaseSettings):
     # The repo cloned host-side into the Workspace at launch (URL or local path, ambient git creds);
     # empty → an empty Workspace. ``--repo`` overrides it; consumed only in a sandbox mode (ADR-0012 §3).
     sandbox_repo: str = ""
-    # Max lifetime (seconds) of a REMOTE (modal) sandbox before Modal reaps it; docker's session
-    # container has no lifetime cap (``sleep infinity``).
+    # Max lifetime (seconds) of a remote sandbox session. Docker and Cloud Run keepers have
+    # no lifetime cap of their own; this remains the documented remote-session bound.
     sandbox_timeout_s: float = Field(600.0, gt=0)
+
+    # --- GUI / Cloud Run control plane ---
+    # Empty project means "ask gcloud config". Region, job, and Phoenix service match
+    # scripts/cloud-run-deploy.sh defaults.
+    cloud_run_project: str = ""
+    cloud_run_region: str = "us-central1"
+    cloud_run_job: str = "como-run"
+    cloud_run_phoenix_service: str = "como-phoenix"
 
     # --- Evals (ADR-0017) — the eval suite is NOT shipped in the wheel, but its judges + project
     # are read from this SAME Settings surface so the harness needs no config of its own. ---

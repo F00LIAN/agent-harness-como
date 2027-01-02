@@ -2,7 +2,7 @@
 
 One :class:`SandboxExecutor` (a :class:`~como.tools.exec.CommandExecutor` behind the ``run`` seam)
 over a thin :class:`SandboxBackend` Protocol carrying exec + file ops + lifecycle, with two adapters:
-docker (pathlib on a live bind mount) and modal (the remote ``SandboxFilesystem``). **Fresh-exec, one
+docker and Cloud Run (both pathlib on a live bind mount). **Fresh-exec, one
 sandbox per session**: the sandbox is created once and its filesystem persists, but each command is a
 brand-new process — ``cd`` / ``export`` do **not** carry over. Commands always run in ``/workspace``
 (backed by the host ``settings.sandbox_workspace_dir``); skills are seeded host-side into that
@@ -47,8 +47,8 @@ class WorkspaceEscape(OSError):
 
     The physical containment layer: string math above the seam rejects ``..`` / absolute escapes but
     cannot see a symlink planted inside the Workspace that points onto the host, so a backend whose
-    file ops are plain pathlib on a host-shared mount (docker) resolves physically and raises this;
-    modal is naturally host-safe. Subclasses :class:`OSError` **on purpose**: the file-tool layer
+    file ops are plain pathlib on a host-shared mount (docker, Cloud Run) resolves physically and
+    raises this. Subclasses :class:`OSError` **on purpose**: the file-tool layer
     renders it through its existing ``(RuntimeError, OSError)`` boundary without importing this class,
     so the ``none`` path pulls in no sandbox module (the laziness invariant).
     """
@@ -57,8 +57,8 @@ class WorkspaceEscape(OSError):
 class SandboxBackend(Protocol):
     """The thin per-backend seam a :class:`SandboxExecutor` drives — exec + file ops + lifecycle (§2,4).
 
-    One Protocol, two adapters: :class:`~como.sandbox.docker_backend.DockerBackend` (pathlib on a
-    bind mount) and the modal backend (the remote ``SandboxFilesystem``). Only **byte transport** is
+    One Protocol, two adapters: :class:`~como.sandbox.docker_backend.DockerBackend` and
+    :class:`~como.sandbox.gcr_backend.GcrBackend` (both pathlib on a bind mount). Only **byte transport** is
     per-backend; the shared file-tool logic (containment path-math, edit search/replace, truncation,
     rendering) lives *above* this seam. ``glob`` / ``grep`` run as remote commands via :meth:`exec`.
     :meth:`exec` **never raises for an infra failure** — it renders one (the never-crash contract).
@@ -190,7 +190,7 @@ class SandboxExecutor:
     async def _ensure_created(self, cwd: Path) -> None:
         """Create the sandbox once: resolve the Workspace, seed skills host-side, then ``backend.create``.
 
-        Skills are seeded **before** ``create`` so a bootstrap-uploading backend (modal) carries them.
+        Skills are seeded **before** ``create`` so the bind-mounted Workspace already holds them.
         """
         if self._created:
             return

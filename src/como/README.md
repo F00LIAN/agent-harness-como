@@ -75,9 +75,9 @@ This is the remember-me pocket. It reads notes about the project, like `AGENTS.m
 Next time you start `como`, those notes come back, so the helper is not meeting the project for the first time again.
 
 ### `observability`
-This is the “what just happened?” camera. It can send a play-by-play of each turn to a local viewer called Phoenix, so you can watch the helper think and use tools.
+This is the “what just happened?” camera. It can send a play-by-play of each turn to Phoenix, so you can watch the helper think and use tools. Locally that viewer is Docker on your machine. On Cloud Run it is the Phoenix service the deploy script starts.
 
-If Phoenix is not running, `como` still works. The camera just stays off. No account and no outside tracing service are required for local play.
+If Phoenix is not running, `como` still works. The camera just stays off.
 
 ### `permissions`
 This is the ask-first rulebook. Before the helper reads, writes, or runs something, this pocket decides: yes, no, or “ask the human.”
@@ -95,7 +95,7 @@ This is the “do the job by yourself” mode. You give one task, `como` works w
 That is handy when you want a single result, like `como run "list the python files"`, instead of sitting in the chat.
 
 ### `sandbox`
-This is the playpen. When it is on, the helper works inside a Docker box so experiments stay away from your real project files.
+This is the playpen. When it is on, the helper works inside a Docker box, or inside a Cloud Run sandbox, so experiments stay away from your real project files.
 
 Inside the playpen, the helper can still read, write, and run commands. When the job is done, the work can be handed back as a git branch. If Docker is off, `como` works in the normal project folder.
 
@@ -141,12 +141,15 @@ This is the screen you see. TUI means “terminal user interface”: the chat li
 
 It draws the streaming answer, the permission questions, and the little panels. It also listens while you type, even while the helper is still working.
 
+### `gui`
+This is the browser console. `como gui` opens a local page that can send one task to the self-hosted harness, the Docker sandbox, or the Cloud Run job, then show the log and the answer.
+
 ## Loose papers in the backpack
 
 Some files sit next to the pockets:
 
 - `cli.py` — the front door. Typing `como` starts here.
-- `logging.py` — the diary that writes quiet notes for grown-ups debugging later.
+- `logging.py` — the diary that writes quiet notes for grown-ups debugging later. On a laptop those notes stay in `.como/logs/como.log`. On Cloud Run they also go to stdout, so Cloud Logging keeps them after the job ends.
 - `frontmatter.py` — the sticker reader for the top of skill and agent cards.
 - `__main__.py` — lets Python start `como` as a program.
 - `__init__.py` — the backpack label that says “this is the `como` package.”

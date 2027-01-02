@@ -240,7 +240,9 @@ def _runtime_config_preflight(repo: str | None = None) -> str | None:
     """
     config_error = _provider_config_error()
     if config_error is not None:
-        logger.debug("provider %s misconfigured; refusing to run", settings.llm_provider)
+        logger.debug(
+            "provider %s misconfigured; refusing to run", settings.llm_provider
+        )
         return config_error
 
     if not settings.runtime_enabled:
@@ -249,7 +251,9 @@ def _runtime_config_preflight(repo: str | None = None) -> str | None:
 
     sandbox_error = _sandbox_config_error()
     if sandbox_error is not None:
-        logger.debug("sandbox backend %s unavailable; refusing to run", settings.sandbox_mode)
+        logger.debug(
+            "sandbox backend %s unavailable; refusing to run", settings.sandbox_mode
+        )
         return sandbox_error
 
     repo_error = _sandbox_repo_config_error(_resolve_sandbox_repo(repo))
@@ -313,7 +317,7 @@ def cli(
     Bare ``como`` (no subcommand) launches the interactive REPL with the flags below — the
     behaviour is identical to the pre-runtime build. ``como run "<task>"`` (ADR-0019) runs a
     single task headlessly through the same agent instead; ``como sessions`` lists this
-    directory's sessions for ``--resume``.
+    directory's sessions for ``--resume``. ``como gui`` opens the browser console.
 
     In a sandbox mode ``--repo <url-or-local-path>`` clones a repo into the isolated Workspace at
     launch (overriding ``SANDBOX_REPO``); ``--local`` picks a fast local clone (ADR-0012 §3).
@@ -328,7 +332,9 @@ def cli(
     # built, instead of the raw pydantic_ai.UserError build_agent() would raise.
     config_error = _provider_config_error()
     if config_error is not None:
-        logger.debug("provider %s misconfigured; refusing to start", settings.llm_provider)
+        logger.debug(
+            "provider %s misconfigured; refusing to start", settings.llm_provider
+        )
         click.echo(config_error, err=True)
         raise click.exceptions.Exit(1)
 
@@ -343,7 +349,9 @@ def cli(
     # first ``bash`` call.
     sandbox_error = _sandbox_config_error()
     if sandbox_error is not None:
-        logger.debug("sandbox backend %s unavailable; refusing to start", settings.sandbox_mode)
+        logger.debug(
+            "sandbox backend %s unavailable; refusing to start", settings.sandbox_mode
+        )
         click.echo(sandbox_error, err=True)
         raise click.exceptions.Exit(1)
 
@@ -376,7 +384,9 @@ def cli(
 
     # Launch the REPL: bare ``--resume`` arrives as "latest", a named one as its id, no flag as None.
     # In ``none`` mode ``resolved_repo`` is guaranteed None (guard above), so the REPL is unchanged.
-    asyncio.run(run_app(resume=resume, agent=agent, mode=mode, repo=resolved_repo, local=local))
+    asyncio.run(
+        run_app(resume=resume, agent=agent, mode=mode, repo=resolved_repo, local=local)
+    )
 
 
 @cli.command("run")
@@ -474,7 +484,9 @@ def run(
     try:
         task, model = resolve_task_and_model(task, model)
     except WorkerTaskInputError as exc:
-        logger.debug("no runnable task for `como run`; refusing to start", exc_info=True)
+        logger.debug(
+            "no runnable task for `como run`; refusing to start", exc_info=True
+        )
         click.echo(f"como: {exc}", err=True)
         raise click.exceptions.Exit(1) from exc
 
@@ -529,6 +541,41 @@ def run(
     # executor is reaped — the runner process is the one that owns the Workspace.
 
 
+@cli.command("gui")
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help="Bind address. Keep localhost unless you mean to expose the console.",
+)
+@click.option(
+    "--port",
+    default=8765,
+    show_default=True,
+    type=click.IntRange(min=1, max=65535),
+    help="Port for the local console.",
+)
+@click.option("--no-open", "no_open", is_flag=True, help="Do not open a browser tab.")
+def gui(host: str, port: int, no_open: bool) -> None:
+    """Open the harness console in a browser.
+
+    One page can send a task to this machine (self-hosted), the local Docker sandbox, or the
+    deployed Cloud Run job. The console itself stays on this laptop; Cloud Run is reached
+    through ``gcloud``. Starting the console also starts local Phoenix tracing; leaving or
+    cancelling the console stops that collector.
+    """
+    from como.gui.phoenix import start_local_phoenix
+    from como.gui.server import serve
+
+    click.echo(f"como: console at http://{host}:{port}")
+    phoenix = start_local_phoenix()
+    if phoenix.running:
+        click.echo(f"como: Phoenix tracing at {phoenix.url}")
+    else:
+        click.echo(f"como: Phoenix tracing off — {phoenix.detail}", err=True)
+    serve(host=host, port=port, open_browser=not no_open, cwd=Path.cwd())
+
+
 @cli.command("sessions")
 def sessions() -> None:
     """List this directory's sessions, most recent first.
@@ -544,7 +591,9 @@ def sessions() -> None:
 
     for row in rows:
         turns = "turn" if row.turns == 1 else "turns"
-        click.echo(f"{row.created_at:%Y-%m-%d %H:%M:%SZ}  {row.session_id}  {row.turns:>4} {turns}")
+        click.echo(
+            f"{row.created_at:%Y-%m-%d %H:%M:%SZ}  {row.session_id}  {row.turns:>4} {turns}"
+        )
 
 
 if __name__ == "__main__":

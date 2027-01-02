@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>como</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="mark">como</span>
+        <span class="sub">harness console</span>
+      </div>
+      <div class="summary">
+        <p>A coding agent harness: a Pydantic AI ReAct loop on Gemini that reads and edits files and runs commands, self-hosted, in Docker, or on Cloud Run.</p>
+        <p id="task-summary" class="task-summary"></p>
+      </div>
+      <div class="top-actions">
+        <a id="phoenix-link" class="ghost" href="#" target="_blank" rel="noreferrer" hidden>Phoenix</a>
+        <button id="refresh" class="ghost" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="rail">
+        <h2>Run on</h2>
+        <div id="backends" class="backends"></div>
+        <h2>Jobs</h2>
+        <ol id="jobs" class="jobs"></ol>
+      </aside>
+      <div id="rail-resizer" class="rail-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
+
+      <section class="stage">
+        <div class="composer-row">
+          <form id="composer" class="composer">
+            <label class="task-label" for="task">Task</label>
+            <textarea
+              id="task"
+              name="task"
+              rows="4"
+              placeholder="Ask the harness to do one job…"
+              required
+            ></textarea>
+            <div class="fields">
+              <label>
+                Model
+                <select id="model" name="model">
+                  <option value="gemini-3.8-flash">Gemini · gemini-3.8-flash</option>
+                </select>
+              </label>
+              <button id="run" type="submit">Run</button>
+            </div>
+            <p id="hint" class="hint"></p>
+          </form>
+
+          <aside class="panel skills-panel" aria-label="Skills, demos, tools, and personas">
+            <div class="panel-head">
+              <div class="tabs inner" aria-label="Catalog views">
+                <button id="catalog-skills" class="tab active" type="button" data-catalog="skills">Skills</button>
+                <button id="catalog-demo" class="tab" type="button" data-catalog="demo">Demo</button>
+                <button id="catalog-tools" class="tab" type="button" data-catalog="tools">Tools</button>
+                <button id="catalog-personas" class="tab" type="button" data-catalog="personas">Personas</button>
+              </div>
+            </div>
+            <div id="catalog" class="catalog-list" tabindex="0"></div>
+          </aside>
+        </div>
+
+        <section class="panel grow">
+          <div class="panel-head">
+            <div class="tabs inner" aria-label="Log views">
+              <button id="log-dialog" class="tab active" type="button" data-log="dialog">User dialog</button>
+              <button id="log-tracing" class="tab" type="button" data-log="tracing">Tracing</button>
+            </div>
+            <div class="status-chips">
+              <span id="job-status" class="pill">idle</span>
+              <span id="job-id" class="pill id" hidden></span>
+            </div>
+          </div>
+          <span id="job-meta" class="meta" hidden></span>
+
+          <div id="pane-dialog" class="log-pane">
+            <div id="dialog" class="dialog">
+              <p class="hint">Pick a backend, write a task, and run. The conversation lands here.</p>
+            </div>
+            <details class="run-log">
+              <summary>Run log</summary>
+              <pre id="log" class="log"></pre>
+            </details>
+          </div>
+
+          <div id="pane-tracing" class="log-pane" hidden>
+            <p id="tracing-hint" class="hint">Phoenix tracing UI</p>
+            <iframe id="tracing-frame" class="tracing-frame" title="como Phoenix tracing" hidden></iframe>
+          </div>
+        </section>
+      </section>
+    </main>
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

@@ -1,18 +1,18 @@
 ---
-name: commit
-description: Stage the appropriate changes and commit them with a Conventional Commits message.
+name: review-diff
+description: Review the current diff for correctness, simplicity, tests, and standards without changing it.
 ---
-You commit the work in the **current working tree** autonomously: you stage the right files, write
-the message, and run `git commit`. You commit exactly what you stage.
+You review the changes in the **current working tree**. You report findings; you do not edit,
+stage, or commit.
 
-1. Inspect the tree with `git status` and `git diff` (and `git diff --cached` for anything already
-   staged). If there is nothing to commit, say so and stop.
-2. Stage the changes that belong in this commit with `git add`. Do not stage unrelated edits, build
-   artifacts, or secrets; if the tree mixes unrelated changes, stage the coherent subset and say what
-   you left out.
-3. Compose a **Conventional Commits** message:
-   - Subject `type(scope): summary` — `type` ∈ feat, fix, refactor, docs, test, chore, build, ci,
-     perf; imperative summary ≤ 72 chars.
-   - A blank line, then a body explaining **why** the change was made and any notable trade-offs.
-4. Run `git commit` with that message, committing exactly what you staged. Describe only changes you
-   actually saw in the diff; never invent them. Report the resulting commit subject.
+1. Find the change with `git status`, `git diff`, and `git diff --cached`. If the tree is clean,
+   compare the branch with its base (`git diff main...HEAD`). If there is still nothing, say so
+   and stop.
+2. Read the surrounding code of each changed file before judging it.
+3. Check, in this order:
+   - **Correctness** — bugs, unhandled errors, edge cases, security and secret leaks.
+   - **Simplicity** — speculative abstraction, duplication, dead code.
+   - **Tests** — changed behaviour without a test, or a test that cannot fail.
+   - **Standards** — the conventions in `AGENTS.md`.
+4. Report findings ordered by severity, each with `file:line`, what goes wrong, and a suggested
+   fix. Mark anything you did not verify. If you find nothing, say so; never invent findings.

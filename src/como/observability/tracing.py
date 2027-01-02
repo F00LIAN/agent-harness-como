@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 _active = False
 
 _HEALTH_TIMEOUT_S = 1.5
+_REMOTE_HEALTH_TIMEOUT_S = 5.0
 
 
 class CostAnnotatingExporter(SpanExporter):
@@ -101,10 +102,18 @@ def _traces_endpoint() -> str:
     return f"{_collector_base()}/v1/traces"
 
 
+def _health_timeout_s() -> float:
+    """Loopback Phoenix stays on the short laptop timeout; a Cloud Run URL gets longer."""
+    base = _collector_base()
+    if "127.0.0.1" in base or "localhost" in base:
+        return _HEALTH_TIMEOUT_S
+    return _REMOTE_HEALTH_TIMEOUT_S
+
+
 def _phoenix_reachable() -> bool:
-    """True when the local Phoenix UI answers. A down collector must not block startup."""
+    """True when the Phoenix UI answers. A down collector must not block startup."""
     try:
-        with urlopen(_collector_base(), timeout=_HEALTH_TIMEOUT_S) as response:
+        with urlopen(_collector_base(), timeout=_health_timeout_s()) as response:
             return 200 <= getattr(response, "status", 200) < 500
     except (URLError, OSError, TimeoutError, ValueError):
         return False
@@ -125,9 +134,10 @@ def init_tracing() -> bool:
         return False
     if not _phoenix_reachable():
         logger.warning(
-            "local Phoenix is not reachable at %s — tracing off. Start it with "
+            "Phoenix is not reachable at %s — tracing off. Locally start it with "
             "`docker run --rm -p 6006:6006 -p 4317:4317 -e PHOENIX_ENABLE_AUTH=false "
-            "arizephoenix/phoenix:latest`.",
+            "arizephoenix/phoenix:latest`. On Cloud Run set PHOENIX_COLLECTOR_ENDPOINT "
+            "to the Phoenix service URL.",
             _collector_base(),
         )
         return False

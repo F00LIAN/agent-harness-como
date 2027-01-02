@@ -1,7 +1,7 @@
 """The sandbox executor + the mode selection seam for ``bash`` (ADR-0012 §2; ADR-0011 §1,4 retained).
 
 ``SANDBOX_MODE`` selects the executor: ``none`` → :class:`~como.tools.exec.LocalExecutor`;
-``docker`` / ``modal`` → one :class:`~como.sandbox.executor.SandboxExecutor` over the matching
+``docker`` / ``gcr`` → one :class:`~como.sandbox.executor.SandboxExecutor` over the matching
 backend. Lazy by construction: each backend is imported inside its own :func:`select_executor`
 branch and the package resolves executor/backend names via PEP 562 :func:`__getattr__`, so a
 ``none``-mode process never imports any sandbox executor module or heavy backend SDK.
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["DockerBackend", "ModalBackend", "SandboxExecutor", "select_executor"]
+__all__ = ["DockerBackend", "GcrBackend", "SandboxExecutor", "select_executor"]
 
 
 def select_executor(mode: str) -> CommandExecutor:
@@ -33,18 +33,18 @@ def select_executor(mode: str) -> CommandExecutor:
         from como.sandbox.executor import SandboxExecutor
 
         return SandboxExecutor(DockerBackend())
-    if mode == "modal":
+    if mode == "gcr":
         from como.sandbox.executor import SandboxExecutor
-        from como.sandbox.modal_backend import ModalBackend
+        from como.sandbox.gcr_backend import GcrBackend
 
-        return SandboxExecutor(ModalBackend())
+        return SandboxExecutor(GcrBackend())
     from como.tools.exec import LocalExecutor
 
     return LocalExecutor()
 
 
 def __getattr__(name: str) -> Any:
-    """Resolve ``SandboxExecutor`` / ``DockerBackend`` / ``ModalBackend`` lazily (PEP 562).
+    """Resolve ``SandboxExecutor`` / ``DockerBackend`` / ``GcrBackend`` lazily (PEP 562).
 
     Importing the package pulls in no executor/backend module (the ADR-0011 §4 laziness assertion).
     """
@@ -56,8 +56,8 @@ def __getattr__(name: str) -> Any:
         from como.sandbox.docker_backend import DockerBackend
 
         return DockerBackend
-    if name == "ModalBackend":
-        from como.sandbox.modal_backend import ModalBackend
+    if name == "GcrBackend":
+        from como.sandbox.gcr_backend import GcrBackend
 
-        return ModalBackend
+        return GcrBackend
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
