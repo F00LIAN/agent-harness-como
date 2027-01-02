@@ -17,7 +17,7 @@ from pathlib import Path
 
 from como.entities.skill_def import SkillDef
 
-__all__ = ["OUTPUTS_DIR", "format_skill_payload"]
+__all__ = ["OUTPUTS_DIR", "expand_skill_command", "format_skill_payload"]
 
 # The default home for files a skill produces, relative to the working directory. Inside
 # ``.como/`` so it is gitignored alongside the other runtime state (only ``skills/`` is tracked).
@@ -59,6 +59,18 @@ def format_skill_payload(skill: SkillDef, *, cwd: Path) -> str:
     return f"{skill.body}\n\n{trailer}\n\n{_OUTPUTS_TRAILER}"
 
 
+def expand_skill_command(task: str, skills: dict[str, SkillDef], *, cwd: Path) -> str:
+    """Turn ``/<skill-name> [extra]`` into that skill's payload; any other text is unchanged."""
+    if not task.startswith("/"):
+        return task
+    command, *extra = task[1:].split(maxsplit=1) or [""]
+    skill = skills.get(command)
+    if skill is None:
+        return task
+    payload = format_skill_payload(skill, cwd=cwd)
+    return "\n\n".join([payload, *extra])
+
+
 def _bundled_files(resource_dir: Path) -> list[str]:
     """Every file under the skill's directory — recursive, sorted, POSIX-relative — minus ``SKILL.md``.
 
@@ -68,7 +80,8 @@ def _bundled_files(resource_dir: Path) -> list[str]:
         return sorted(
             path.relative_to(resource_dir).as_posix()
             for path in resource_dir.rglob("*")
-            if path.is_file() and path.relative_to(resource_dir).as_posix() != "SKILL.md"
+            if path.is_file()
+            and path.relative_to(resource_dir).as_posix() != "SKILL.md"
         )
     except OSError:
         return []

@@ -524,3 +524,33 @@ button[type="submit"]:disabled {
     margin: 0;
   }
 }
+
+.slash-menu {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.slash-menu li {
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.slash-menu li[aria-selected="true"] {
+  background: var(--line);
+}
+
+.slash-menu span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

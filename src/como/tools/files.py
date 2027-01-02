@@ -651,8 +651,6 @@ def _enrich(base: str, cwd: Path, path: str) -> str:
     """
     if not (settings.lsp_enabled and settings.lsp_diagnostics_on_edit):
         return base
-    if settings.sandbox_mode == "modal":
-        return base
     if not path.lower().endswith(".py"):
         return base
     try:

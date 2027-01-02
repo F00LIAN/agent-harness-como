@@ -237,7 +237,7 @@ class Settings(BaseSettings):
     # rootfs, so this image is informational in ``gcr`` mode. Must include ``bash``. The
     # slim Python image gives the docker sandbox a Python interpreter. Skill payloads
     # use ``.venv/bin/python`` on the host. git is NOT in the slim base, so each backend adds it.
-    sandbox_image: str = "ghcr.io/astral-sh/uv:python3.12-bookworm-slim"
+    sandbox_image: str = "python:3.12-slim-bookworm"
     # The git identity preconfigured in the sandbox so a model ``git commit`` succeeds. Defaults to
     # the same identity the hand-back stamps its capture commit with (``sandbox/handback.py``);
     # override to author as yourself or a bot, set both empty to skip.

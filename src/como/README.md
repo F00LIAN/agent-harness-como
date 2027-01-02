@@ -1,155 +1,168 @@
 # What is inside `como`?
 
-`como` is a helper that lives in your terminal. You type a question, and it can read files, write files, run commands, look things up, and talk with you until the job is done.
+`como` is a terminal coding agent: a Pydantic AI ReAct loop wrapped in a harness that manages tools, permissions, context, persistence, and isolation. You give it a task; the model reads and edits files, runs commands, fetches pages, and asks questions until it produces an answer.
 
-Think of this folder like a backpack. Each smaller folder is a pocket that holds one kind of tool. The helper does not dump the whole backpack on the table at once. It opens the pocket it needs, uses what is inside, and puts it back.
+The same `build_agent()` is driven three ways:
+
+| Entry point | Behaviour |
+|---|---|
+| `como` | Interactive REPL. Streams output, asks before mutating actions, accepts input mid-turn. |
+| `como run "task"` | Headless, one task, then exit. No approval prompts and no questions. |
+| `como gui` | Local web console that launches `como run` locally, or a Cloud Run job. |
 
 ## How one turn works
 
-1. You type something on the `tui` screen.
-2. The `harness` starts a turn and keeps the line moving.
-3. The `agent` brain asks the AI what to do.
-4. If the AI wants a tool, `permissions` may ask you first.
-5. `tools` does the work: read, write, run, fetch, and so on.
-6. The answer shows up on the screen, and `context` writes it in the notebook.
+1. `tui` reads a line and submits it to the `harness`.
+2. `harness` takes a single-flight lock, so only one turn runs at a time.
+3. `agent` builds the instructions (active persona, project memory, skills catalog) and sends the conversation to the model.
+4. When the model requests a tool, `permissions` returns allow, ask, or deny.
+5. `tools` executes it, on the host or inside the `sandbox`, and the result goes back to the model.
+6. Steps 4–5 repeat until the model replies with text. Events stream to the screen throughout, and `context` appends the messages to the session log.
 
-That loop can happen many times in one turn. The helper might read a file, then run a test, then explain what it found.
+The history is carried into the next turn. It is compacted when it approaches the model's input window.
 
-## The pockets
+## Packages
 
 ### `agent`
-This is the brain loop. It talks to the AI, hears “please use a tool,” uses the tool, then talks to the AI again until there is an answer.
+The model loop and its wiring.
 
-Inside this pocket:
-
-- `factory.py` builds the helper and hands it the toolbox.
-- `loop.py` runs one turn, including pauses when a tool needs your OK.
-- `deps.py` is the helper’s backpack of “right now” facts: where it is working, how to ask you a question, and where to send messages.
-- `context_window.py` checks how much the AI can remember at once, so the chat does not overflow.
+- `factory.py` builds the Pydantic AI agent. It is the provider seam: `LLM_PROVIDER` selects `gemini` (default), `openrouter`, or `modal` (an OpenAI-compatible endpoint). Everything else is provider-independent.
+- `loop.py` drives `agent.iter()`, converts model and tool activity into events, routes gated calls through the permission gate, and resumes the run with the verdicts.
+- `deps.py` defines `AgentDeps`, the object every tool receives: the tool working directory (`cwd`), the artifact root (`harness_home`), the event sink, the permission gate, and the callbacks for approvals and questions.
+- `context_window.py` resolves the input-token window of the model actually in use, including a `--model` override. Compaction thresholds depend on it.
 
 ### `agents`
-These are costumes the helper can wear. A costume changes the helper’s job and which tools it may use.
+Personas, stored as Markdown files with YAML frontmatter (`name`, `description`, `tools`, `mode`, optional `allow`, `deny`, `subagent`) followed by the system prompt. A persona restricts which tools the model can see and sets the starting permission mode. It does not choose the model.
 
-- **build** — does the work: reads, edits, and runs commands.
-- **plan** — makes a plan first, and stays careful about changing files.
-- **explore** — looks around the project and reports back. This one is a helper-for-the-helper, not the main costume.
-- **code-reviewer** — checks work for mistakes.
+| Persona | Role | Notes |
+|---|---|---|
+| `build` | Implements changes | The default. Can write, edit, and run commands. |
+| `plan` | Researches and proposes | Starts in `plan` mode. Has no write, edit, or bash tool. |
+| `code-reviewer` | Reviews diffs | No write or edit tool. `git` commands are pre-approved. |
+| `explore` | Read-only investigation | Subagent only, limited to `read`, `glob`, `grep`, `lsp`. |
 
-The `builtin` folder holds the ready-made costume cards. Each card is a Markdown file with a short label at the top and instructions underneath.
+Select one with `como --agent <name>` or `/agent <name>` in the REPL.
 
 ### `config`
-This is the settings pocket. It reads things like your secret keys, which AI model to use, and whether the Docker playpen is on. Most of those values come from a `.env` file, so you can change them without rewriting the program.
-
-If a secret still says something like `your-key`, this pocket treats it as empty. That way `como` can say “please add your key” instead of failing in a confusing way later.
+One `Settings` object (pydantic-settings) for the whole program. Precedence is: arguments passed in code, then process environment, then `.env`, then defaults. Secrets are `SecretStr`, and placeholder values such as `your-key-here` are treated as unset, so startup fails with a clear message instead of a provider error later. `como_ENV` only changes names, such as the tracing project `como-<env>`. `.env.example` documents the variables.
 
 ### `context`
-This is the notebook. Every chat gets saved so you can come back later with `--resume`.
+Conversation persistence and compaction.
 
-If the chat gets too long, this pocket also writes a shorter summary. The helper keeps the important parts and lets go of the extra chatter, like packing a big story onto one index card.
+- `session_log.py` writes an append-only JSONL file per session under `.como/sessions`. `como --resume` replays it, skipping damaged lines.
+- `compaction.py` has two tiers. Microcompaction (no model call) starts at 60% of the input window and changes only the in-memory history. Full compaction starts at 80%, asks the model for a summary, and keeps roughly the last 20,000 tokens verbatim. Cuts never separate a tool call from its result.
+
+`/compact` compacts on demand. `/clear` summarizes the conversation into memory and then wipes it.
 
 ### `entities`
-These are the labeled boxes. They give every important thing a clear name and shape, so every other pocket talks about the same ideas in the same way.
-
-Examples:
-
-- a permission slip
-- a to-do item
-- a skill card
-- a costume card
-- a “something happened” message for the screen
+Shared data models, so modules exchange typed objects rather than loose dictionaries: events, permission requests and decisions, tasks, agent definitions, and skill definitions. The event union in `events.py` is the contract between the loop and the renderer.
 
 ### `harness`
-This is the traffic cop. It decides when a turn starts, when you can interrupt, and how follow-up messages wait in line.
+Turn lifecycle and input queueing, independent of both the model and the UI.
 
-While the helper is busy, you can still type:
+| Key | While a turn is running |
+|---|---|
+| Enter | **Steer:** the message is injected before the next model request. |
+| Alt+Enter | **Follow-up:** the message runs once the agent would otherwise stop. |
+| Esc | **Abort:** stops at the next safe boundary, never mid-tool, and keeps the history. |
 
-- **Enter** — “wait, also do this” while it is working
-- **Alt+Enter** — “after you finish, do this next”
-- **Esc** — “stop at the next safe moment”
-
-The harness keeps those notes in queues so they do not crash into each other.
+`decisions.py` handles approvals and questions through the same input line: while one is pending, your next line answers it.
 
 ### `memory`
-This is the remember-me pocket. It reads notes about the project, like `AGENTS.md`, and it writes a short memory when you quit.
-
-Next time you start `como`, those notes come back, so the helper is not meeting the project for the first time again.
+Project knowledge added to the instructions on every run. It collects `AGENTS.md` files from the working directory up to the filesystem root, then `.como/MEMORY.md`. More specific files come later so that they take precedence. When a session ends, one short model call appends a dated summary to `MEMORY.md`, which is capped at 200 lines and 25,000 bytes.
 
 ### `observability`
-This is the “what just happened?” camera. It can send a play-by-play of each turn to Phoenix, so you can watch the helper think and use tools. Locally that viewer is Docker on your machine. On Cloud Run it is the Phoenix service the deploy script starts.
-
-If Phoenix is not running, `como` still works. The camera just stays off.
+Tracing to Arize Phoenix, at `http://127.0.0.1:6006` by default (`PHOENIX_COLLECTOR_ENDPOINT`). Traces cover model requests and tool calls, tagged with git commit, model, sandbox mode, and environment. Token cost is recorded only when it is known or configured. If Phoenix is unreachable, one warning is logged and `como` runs without tracing.
 
 ### `permissions`
-This is the ask-first rulebook. Before the helper reads, writes, or runs something, this pocket decides: yes, no, or “ask the human.”
+The policy that decides whether a tool call runs. It evaluates deny rules, then allow rules, then the current mode. It never prompts by itself.
 
-Reading is often allowed. Changing files or running commands usually asks first. You can also pick a mode, like “plan only” or “just do it,” and the rulebook follows that mode.
+| Mode | Read-only tools | `write` / `edit` | `bash` |
+|---|---|---|---|
+| `default` | allow | ask | ask |
+| `edit` | allow | allow | ask |
+| `plan` | allow | deny | deny |
+| `bypass` | allow | allow | allow |
+
+Rules look like `bash(git *)` or a bare tool name, and come from `.como/settings.json` and the active persona. Answering `a` at an approval prompt saves an allow rule. Shift+Tab cycles modes, and `/mode` sets one.
+
+`como run`, and therefore every `como gui` job, uses `bypass`.
 
 ### `remote`
-This pocket is for running `como` on a faraway computer. It can start jobs somewhere else and bring the results back.
+Launches headless runs on the Google Cloud Run job from your terminal, using your `gcloud` login. Each execution is one `como run` in the cloud.
 
-Local play on your own machine does not need this pocket.
+| Command | What it does |
+|---|---|
+| `como remote deploy` | Runs `scripts/cloud-run-deploy.sh`: builds the image and creates or updates the job and the Phoenix service |
+| `como remote run "task"` | Runs one task and prints the answer |
+| `como remote attempts "task" --repo <url>` | Runs the same task several times in parallel |
+| `como remote logs [execution]` | Prints an execution's logs, the latest by default |
+
+`--model`, `--max-requests`, and `--repo` are passed to the execution as environment overrides, and `--detach` returns without waiting. `cloud_run.py` holds the `gcloud` calls, which `como gui` shares.
 
 ### `runtime`
-This is the “do the job by yourself” mode. You give one task, `como` works without the chat screen, and it prints the answer.
+The headless path behind `como run`. There is no terminal UI, `ask_user` returns "no user attached", and nothing pauses for approval.
 
-That is handy when you want a single result, like `como run "list the python files"`, instead of sitting in the chat.
+- `--model` overrides the model for one run.
+- `--repo` works on a clone inside the sandbox (requires a sandbox mode).
+- `--max-requests` caps model requests.
+- `--summary-json` writes the exit reason, token usage, cost, hand-back branch, and output as JSON.
 
 ### `sandbox`
-This is the playpen. When it is on, the helper works inside a Docker box, or inside a Cloud Run sandbox, so experiments stay away from your real project files.
+Isolation for commands and file access, selected by `SANDBOX_MODE`.
 
-Inside the playpen, the helper can still read, write, and run commands. When the job is done, the work can be handed back as a git branch. If Docker is off, `como` works in the normal project folder.
+| Mode | Where tools run |
+|---|---|
+| `none` (default) | Directly on the host, in the launch directory |
+| `docker` | A local container with the workspace mounted at `/workspace` |
+| `gcr` | A Cloud Run sandbox, available only inside a suitably deployed Cloud Run container |
+
+Each command is a new process: files persist, but `cd` and `export` do not. The workspace is `.como/sandbox` on the host, optionally cloned from `--repo` or `SANDBOX_REPO`. Sessions, memory, skills, and permission rules stay with the launch directory.
+
+With a repository, **hand-back** commits the result to a `como/<session-id>` branch and pushes it from the host side. It runs on REPL exit, on `/ship`, and at the end of `como run --repo`. If the push fails, the local branch remains. The sandbox receives a git credential only if you set `SANDBOX_GIT_TOKEN`, and processes inside can read it, so use a scoped, revocable token.
 
 ### `services`
-These are helpers that `como` itself uses, not tools the AI picks from a menu.
-
-Right now the main one is `lsp`, which is like a smart index for code:
-
-- “Where is this name defined?”
-- “Where else is it used?”
-- “What does this thing mean?”
-- “Does this file have a mistake?”
-
-The AI can ask for that help through the `lsp` tool, and `como` also uses it after some edits to point out problems.
+Clients that `como` drives itself. The only one is `lsp`, a JSON-RPC client for a language server (`ty server` by default), started on first use. It provides definition, references, hover, and diagnostics to the `lsp` tool, and reports diagnostics after file edits. It is best-effort: if the server is unavailable, the model is told to use `read` or `grep`.
 
 ### `skills`
-These are recipe cards. A skill is a short how-to note the helper can pull out when a job matches.
+Reusable instructions, each a `<name>/SKILL.md` with `name` and `description` frontmatter. Only the names and descriptions go into the prompt; the full body is loaded when the model calls `skill`, or when you type `/<name>`.
 
-The `builtin` folder holds the cards that ship with `como`, like:
+Built-ins:
 
-- **commit** — how to save a clean git commit
-- **review-diff** — how to review a change
+- `commit` — stage the appropriate changes and write a Conventional Commits message.
+- `review-diff` — review the current diff without changing it.
 
-You can also add your own recipe cards in the project. A project card with the same name wins over the built-in one.
+Project skills go in `.como/skills/<name>/SKILL.md`. Discovery is one level deep, so skills in nested folders are not found. A project skill with the same name replaces the built-in.
 
 ### `tools`
-This is the toolbox the AI can pick from. Each tool does one job:
+The functions the model can call, declared once in `registry.py`.
 
-- **read / glob / grep** — look at files and search
-- **write / edit** — change files
-- **bash** — run a command
-- **web_fetch** — read a web page
-- **todo_write** — keep a checklist
-- **ask_user** — ask you a question when the job is unclear
-- **lsp** — look up code
-- **agent** — send helper-explorers to look around
-- **skill** — open a recipe card
+| Tool | Purpose | Gate class |
+|---|---|---|
+| `read`, `glob`, `grep` | Read and search files | read-only |
+| `write`, `edit` | Create or modify files | file edit |
+| `bash` | Run a shell command (120 s maximum by default) | other |
+| `web_fetch` | Fetch a URL as Markdown or text | read-only |
+| `lsp` | Code intelligence | read-only |
+| `todo_write` | Maintain an in-memory task list | read-only |
+| `agent` | Run `explore` subagents in parallel (4 at a time by default) | read-only |
+| `ask_user` | Ask you a free-form question | not gated |
+| `enter_plan_mode`, `exit_plan_mode` | Switch into planning, and request approval to leave | not gated |
+| `sleep` | Wait, up to 60 s by default | not gated |
+| `skill` | Load a skill's instructions | not gated |
 
-Some tools wait for your OK. Some, like asking you a question, do not need a second permission slip.
+File tools cannot reach outside the working directory. Large output is truncated at 2,000 lines or 50 KB, and the full text is saved to a temporary file.
 
 ### `tui`
-This is the screen you see. TUI means “terminal user interface”: the chat lives in the terminal window, not in a web browser.
-
-It draws the streaming answer, the permission questions, and the little panels. It also listens while you type, even while the helper is still working.
+The terminal interface: `prompt_toolkit` for a persistent input line, Rich for append-only output above it. `app.py` runs the REPL and slash commands (`/agent`, `/mode`, `/compact`, `/clear`, `/ship`, `/quit`, `/<skill>`). `render.py` turns events into terminal output.
 
 ### `gui`
-This is the browser console. `como gui` opens a local page that can send one task to the self-hosted harness, the Docker sandbox, or the Cloud Run job, then show the log and the answer.
+The browser console, a FastAPI server with static HTML and JavaScript, on `127.0.0.1:8765` by default. It runs tasks on three backends (self-hosted, local Docker, Cloud Run), streams job logs, keeps job history in `.como/gui/jobs`, and lists skills, tools, and personas. It starts the local Phoenix container on launch and stops it on exit.
 
-## Loose papers in the backpack
+## Top-level files
 
-Some files sit next to the pockets:
-
-- `cli.py` — the front door. Typing `como` starts here.
-- `logging.py` — the diary that writes quiet notes for grown-ups debugging later. On a laptop those notes stay in `.como/logs/como.log`. On Cloud Run they also go to stdout, so Cloud Logging keeps them after the job ends.
-- `frontmatter.py` — the sticker reader for the top of skill and agent cards.
-- `__main__.py` — lets Python start `como` as a program.
-- `__init__.py` — the backpack label that says “this is the `como` package.”
+- `cli.py` — the Click command group: `como`, `run`, `gui`, `sessions`, `remote`. Checks configuration before starting.
+- `logging.py` — writes logs to `.como/logs/como.log`, keeping the terminal clean. On Cloud Run it also writes to stdout so Cloud Logging retains them.
+- `frontmatter.py` — splits YAML frontmatter from Markdown for personas and skills.
+- `__main__.py` — enables `python -m como`.
+- `__init__.py` — package marker and version.

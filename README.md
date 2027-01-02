@@ -94,13 +94,189 @@ Copy `.env.example` to `.env`. The default provider is Gemini. Tracing is on whe
 
 On a laptop, logs go to `.como/logs/como.log`. Sessions go to `.como/sessions/`. Cloud Run logging is covered in the Cloud Run section below.
 
+## Memory and context
+
+`como` keeps four things that are easy to confuse:
+
+| Layer | Where it lives | What it holds | When the model sees it |
+|---|---|---|---|
+| Conversation history | RAM | Prompts, replies, tool calls, tool results | Every model request in the REPL session |
+| Session log | `.como/sessions/*.jsonl` | The same messages, on disk | Only after `como --resume` |
+| Project memory | `.como/MEMORY.md` | One dated sentence per finished session | Every run, in the instructions |
+| Project rules | `AGENTS.md` files | Instructions you write | Every run, in the instructions |
+
+The conversation history is the active, working memory. The other three are files.
+
+### When things are written
+
+This is when the interactive REPL writes. GUI tasks are covered below.
+
+| Moment | Session log | `MEMORY.md` |
+|---|---|---|
+| A turn ends, crashes, or is aborted | New messages are appended | No change |
+| Full compaction | A checkpoint (summary plus recent messages) is appended | No change |
+| `/clear` | A clear marker is appended | A summary is appended, then the history is wiped |
+| `/quit` or Ctrl-D | No further change | A summary is appended |
+
+#### Example: when `MEMORY.md` is written
+
+| Step | What you do | `MEMORY.md` |
+|---|---|---|
+| 1 | Start `como` | Read, not changed |
+| 2 | "Add a `--verbose` flag to the CLI" | Not changed |
+| 3 | "Now add a test for it" | Not changed |
+| 4 | `/clear` | A line summarizing steps 2 and 3 is added |
+| 5 | "Update the README for the flag" | Not changed |
+| 6 | `/quit` | A line summarizing step 5 is added |
+
+The file then ends with something like this (the wording comes from the model, so it will vary):
+
+```text
+- 2027-01-01: Added a --verbose flag to the CLI with a test.
+- 2027-01-01: Documented the --verbose flag in the README.
+```
+
+Nothing is written between turns. If the process is killed at step 3, no line is added, but the session log still has the turns that had finished.
+
+#### Interactive sessions, GUI tasks, and `como run`
+
+`como run` takes one task, prints the answer, and exits. By default it does not write a session log or update `MEMORY.md`. With `--remember` it writes both when the task ends. The GUI passes this flag for Self-hosted and Local Docker tasks.
+
+| | `como` | GUI: Self-hosted or Docker | GUI: Cloud Run | `como run` |
+|---|---|---|---|---|
+| Writes a session log | Yes | Yes | No | Only with `--remember` |
+| Adds to `MEMORY.md` | Yes | Yes | No | Only with `--remember` |
+| Can be continued with `--resume` | Yes | Yes | No | Only with `--remember` |
+
+Each GUI task is its own session, so it adds its own line to `MEMORY.md` and its own log.
+
+Cloud Run tasks are not remembered yet. The job's disk is discarded when it ends, so memory would have to live in durable storage such as a Cloud Storage bucket. An always-on instance would not solve this, because its local files are also lost when it restarts.
+
+Other records, such as Phoenix traces, application logs, and GUI job history under `.como/gui/jobs`, are not loaded back as memory.
+
+### Memory
+
+When a session ends, a separate Gemini call reads your prompts and the replies, without tool output, and writes one sentence. `como` appends it to `.como/MEMORY.md` with the date:
+
+```text
+- 2027-01-01: Added memory and compaction notes to the README.
+```
+
+The next run reads the file into its instructions. Nothing is searched or retrieved: the model gets the whole file.
+
+Without `GEMINI_API_KEY` the summary is skipped, even if another provider runs the session. A killed process or a failed call also leaves `MEMORY.md` unchanged.
+
+### Memory with compression
+
+`MEMORY.md` is capped at 200 lines and 25,000 bytes so it cannot take over the input window. The cap is applied in two steps:
+
+1. **Trim.** After each new sentence is appended, the oldest lines are dropped until the file fits both limits. No model is involved.
+2. **Compress.** If the file is then at 200 lines, a Gemini call merges duplicates, removes outdated or one-off notes, and rewrites it shorter. If that call fails, the trimmed file is kept.
+
+Compression is triggered by the line count only. If lines average more than about 125 bytes, the byte limit trims the file before it reaches 200 lines, so compression never runs and old notes are simply dropped.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `MEMORY_MAX_LINES` | `200` | Line limit, and the compression trigger |
+| `MEMORY_MAX_BYTES` | `25000` | Size limit |
+| `MEMORY_COMPRESSION_ENABLED` | `true` | `false` trims only |
+
+### What goes into a model request
+
+1. The instructions, rebuilt each time: the base prompt, the active agent's prompt, `AGENTS.md` files from the filesystem root down to the launch directory, `.como/MEMORY.md`, and the skills catalog.
+2. The conversation history.
+
+Explore subagents get the same memory files but start with an empty conversation history.
+
+### Resuming
+
+`como --resume` loads the latest log, and `como --resume <session-id>` loads a named one. New turns go to a new file.
+
+Known limitation: the new file does not copy the loaded history. Resuming that new file restores only the turns added after the first resume, unless a full compaction wrote a checkpoint into it. The older file is still on disk and can be resumed by its ID.
+
+## Compaction
+
+Compaction shrinks the conversation history so a long session still fits in the model's input window. It is separate from memory compression, which shrinks `MEMORY.md`.
+
+After each turn, the REPL compares the input size reported by the provider with the model's window.
+
+| | Microcompaction | Full compaction |
+|---|---|---|
+| Starts at | 60% of the window | 80% of the window |
+| What it does | Replaces old tool output with a placeholder | Replaces older messages with a summary |
+| Model call | No | Yes, to the active provider |
+| Saved to the session log | No | Yes, as a checkpoint |
+
+Both leave about the last 20,000 tokens untouched. Full compaction never separates a tool call from its result. Its summary has fixed headings: Goal, Constraints & Preferences, Progress, Key Decisions, Next Steps, and Critical Context. If the summary call fails, the history stays as it was.
+
+`/compact` runs full compaction on demand. `como run` does not compact.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `COMPACTION_ENABLED` | `true` | `false` stops automatic compaction; `/compact` still works |
+| `MICROCOMPACTION_RESERVE_FRACTION` | `0.40` | Share of the window still free when microcompaction starts |
+| `COMPACTION_RESERVE_FRACTION` | `0.20` | Share of the window still free when full compaction starts |
+| `COMPACTION_KEEP_RECENT_TOKENS` | `20000` | Recent history left untouched |
+| `COMPACTION_CONTEXT_WINDOW_TOKENS` | detected | Overrides the window size |
+
+When the window size is not set, `como` asks the provider, then checks a built-in table, then assumes 200,000 tokens.
+
+## Skills
+
+A skill is a saved set of instructions for a kind of task. Each one is a folder with a `SKILL.md` file:
+
+```text
+.como/skills/release-notes/
+├── SKILL.md
+└── scripts/          # optional bundled files
+```
+
+```markdown
+---
+name: release-notes
+description: Write release notes from the commits since the last tag.
+---
+
+1. Find the last tag.
+2. Read the commits since then.
+3. Group them into features and fixes.
+```
+
+Only the name and description of each skill go into every request. The full instructions are loaded when needed, which keeps the context small:
+
+- The model calls `skill("release-notes")` when the task matches the description.
+- You type `/release-notes`, optionally followed by more detail. This also works in `como run`.
+
+Loading a skill needs no approval. The commands and file changes it asks for still go through permissions.
+
+`review-diff` and `commit` are built in. Project skills live one level under `.como/skills/`; folders nested deeper are not loaded. A project skill with the same name as a built-in replaces it, and a malformed one is skipped with a warning in the log. Files a skill creates go to `.como/outputs/` unless you name another place.
+
+## Code intelligence (LSP)
+
+`como` can ask a language server about your code. The default is `ty server`. `ty` is not listed in `requirements.txt`, so install it into the venv and keep the venv active when you start `como`:
+
+```bash
+pip install ty
+```
+
+It is used in two ways:
+
+| Use | When it happens | What the model gets |
+|---|---|---|
+| `lsp` tool | The model chooses to call it | Definition, references, hover text, or diagnostics |
+| Post-edit check | Automatically after `write` or `edit` on a `.py` file | Up to 10 errors, added to the tool result |
+
+The server starts on first use, one per project root, and stops when the REPL exits. If it cannot start, the `lsp` tool tells the model to use `read` and `grep` instead, and the post-edit check stays silent. The failure is recorded in `.como/logs/como.log`.
+
+Set `LSP_ENABLED=false` to turn both off, or `LSP_DIAGNOSTICS_ON_EDIT=false` to turn off only the post-edit check.
+
 ## Tracing
 
 Tracing is the play-by-play of a turn. The session JSONL is the conversation notebook: what you typed and what `como` answered. Phoenix records the steps in between: each model call, each tool call, token counts, timing, and any exception.
 
 That matters because a coding agent can fail in the middle of a turn. The terminal may only show a short error, or nothing at all after an interrupt. Open `http://127.0.0.1:6006` and inspect the `chat_turn` span to see which tool ran, how long the model took, and the traceback if the turn crashed or was cancelled.
 
-Tracing is optional. If Phoenix is not running, `como` still starts and the session log is still written. Start Phoenix only when you want to watch or debug a run.
+Tracing is optional. If Phoenix is not running, `como` still starts and the REPL still writes its session log. Start Phoenix only when you want to watch or debug a run.
 
 On Cloud Run the same exporter sends traces to the Phoenix service URL in `PHOENIX_COLLECTOR_ENDPOINT`. Open that URL after a job finishes and look for the headless run span.
 
@@ -130,7 +306,7 @@ docker info
 
 If that command fails, start Docker and try again. `como` refuses `SANDBOX_MODE=docker` when the daemon is unreachable.
 
-The default worker image is `ghcr.io/astral-sh/uv:python3.12-bookworm-slim`. Docker pulls it on the first sandbox start. Override it with `SANDBOX_IMAGE` if you want a different image. The image must include `bash`.
+The default worker image is `python:3.12-slim-bookworm`. Docker pulls it on the first sandbox start. Override it with `SANDBOX_IMAGE` if you want a different image. The image must include `bash`.
 
 #### Start a local Docker session
 
@@ -156,7 +332,7 @@ At launch you should see lines like:
 
 ```text
 como - cloning . into the workspace…
-como - starting docker sandbox (ghcr.io/astral-sh/uv:python3.12-bookworm-slim)…
+como - starting docker sandbox (python:3.12-slim-bookworm)…
 ```
 
 The clone line appears only when a repo was given and the Workspace is still empty. A Workspace that already has files is reused, so a later session continues the same tree.
@@ -169,7 +345,7 @@ The clone line appears only when a repo was given and the Workspace is still emp
 docker run -d --rm \
   -v "$PWD/.como/sandbox:/workspace" \
   -w /workspace \
-  ghcr.io/astral-sh/uv:python3.12-bookworm-slim \
+  python:3.12-slim-bookworm \
   sleep infinity
 ```
 
@@ -222,6 +398,7 @@ The laptop REPL stays on Docker. `SANDBOX_MODE=gcr` is for the process that is a
 | `Dockerfile` | Builds the `como` image. |
 | `scripts/cloud-run-deploy.sh` | Pushes the image, stores secrets, starts Phoenix, creates the `como-run` job. |
 | `scripts/cloud-run-execute.sh` | Runs one task on that job. |
+| `como remote deploy\|run\|attempts\|logs` | The same deploy and execute steps from the `como` CLI, plus parallel attempts. |
 | Cloud Run service `como-phoenix` | Phoenix UI and OTLP collector. |
 | Cloud Run job `como-run` | The harness, with `SANDBOX_MODE=gcr` and this project's `SANDBOX_REPO`. |
 

@@ -153,6 +153,14 @@ def create_app(*, cwd: Path | None = None, store: JobStore | None = None) -> Fas
             raise HTTPException(
                 status_code=400, detail="Cloud Run tasks cannot contain '|'"
             )
+        if body.backend == "cloud_run" and task.startswith("/"):
+            skills = await asyncio.to_thread(load_skills, launch_cwd)
+            if task[1:].split(" ")[0].split("\n")[0] in skills:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Skill commands run on Self-hosted or Local Docker only; "
+                    "the Cloud Run image does not include them.",
+                )
         provider = (body.provider or "gemini").strip().lower()
         if provider != "gemini":
             raise HTTPException(

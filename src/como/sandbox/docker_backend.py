@@ -49,7 +49,7 @@ _TIMEOUT_EXIT = -signal.SIGKILL
 _DAEMON_LOST_EXIT = 125
 _DAEMON_LOST_NOTE = "The docker sandbox became unreachable — the session was lost."
 
-# The slim uv base ships no git and no gh; both are installed once per session container (see
+# The slim Python base ships no git and no gh; both are installed once per session container (see
 # ``_install_git``). ``curl`` + ``ca-certificates`` are pulled in because the gh install needs them.
 _GIT_INSTALL_CMD = (
     "apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates"

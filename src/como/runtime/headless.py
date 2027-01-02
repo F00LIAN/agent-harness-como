@@ -31,7 +31,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import click
 from pydantic_ai import Agent, DeferredToolRequests, UsageLimits, capture_run_messages
@@ -43,12 +43,16 @@ from como.agent.context_window import resolve_context_window
 from como.agent.deps import AgentDeps
 from como.agent.factory import build_agent
 from como.config.settings import settings
+from como.context.session_log import SessionLog
 from como.entities import events
 from como.entities.permissions import PermissionDecision, PermissionRequest
+from como.memory.extract import extract_on_exit
 from como.permissions.gate import PermissionGate
 from como.permissions.types import PermissionMode
 from como.runtime.recording import one_line, wrap_for_recording
 from como.runtime.summary import ExitReason, build_summary, summarize_usage, write_summary
+from como.skills.loader import load_skills
+from como.skills.payload import expand_skill_command
 from como.tools.askuser import deny_user_question_resolver
 from como.tools.bash import close_executor, warm_executor
 
@@ -177,6 +181,21 @@ def _ship_headless_workspace(repo: str | None, session_id: str) -> ShipResult | 
     return result
 
 
+def _remember_run(session_id: str, messages: list[ModelMessage]) -> None:
+    """Persist the run as the REPL does: a session log, then the ``MEMORY.md`` note. Never raises."""
+    if not messages:
+        return
+    home = Path.cwd()
+    try:
+        log = SessionLog.create(
+            home / settings.sessions_dir, cwd=home, session_id=UUID(session_id)
+        )
+        log.append_turn(messages)
+    except OSError:
+        logger.warning("failed to write the session log", exc_info=True)
+    asyncio.run(extract_on_exit(messages, home))
+
+
 def resolve_max_requests(flag: int | None) -> int | None:
     """The run's request ceiling: the ``--max-requests`` flag, else ``RUNTIME_MAX_REQUESTS``, else none.
 
@@ -237,6 +256,8 @@ async def _run_task(
     if recording_notice is not None:
         click.echo(recording_notice, err=True)
     deps = _build_headless_deps(tool_scope, model)
+    # ``/<skill-name>`` works here as it does in the REPL; skills load from the launch directory.
+    task = expand_skill_command(task, load_skills(deps.harness_home), cwd=tool_scope)
     # One root span per run, keyed on the run's session id (a nullcontext when tracing is off), plus
     # the metadata an eval filters and joins traces on (ADR-0022 §10).
     with observability.root_span(
@@ -272,6 +293,7 @@ def run_headless_task(
     local: bool = False,
     max_requests: int | None = None,
     summary_json: Path | None = None,
+    remember: bool = False,
 ) -> str:
     """Run ``task`` headlessly and return the agent's final text — the whole runtime (ADR-0019 §1).
 
@@ -344,3 +366,6 @@ def run_headless_task(
                     output=state.output,
                 ),
             )
+        if remember:
+            # Failed and capped runs are remembered too, as a REPL session with such a turn is.
+            _remember_run(session_id, state.messages)

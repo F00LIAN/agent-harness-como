@@ -1,340 +1,182 @@
-"""``como remote`` — launch headless runs on the deployed Modal Headless App (ADR-0020).
-
-The LAUNCH half of the launch-vs-execute split. Every subcommand here targets the DEPLOYMENT
-(:func:`deployed_run_task` — ``modal.Function.from_name``), never an ephemeral app: the laptop
-builds no image, imports :mod:`como.remote.app` never, and closes the lid on a ``--detach`` with
-the runs still going. The price is one ``como remote deploy`` before the first run (and after any
-como code change — the source is baked into the image).
-
-``modal`` is imported lazily, inside the two helpers that touch the deployment, so registering this
-group on the ``como`` CLI costs the REPL nothing (ADR-0011 §4's lazy-backend rule, applied to the
-launcher). Validation is client-side and shared with the Functions through
-:mod:`como.remote.headless`: a ``docker`` mode, a fan-out without a repo, a zero attempt count —
-each costs ONE friendly line and no container.
-"""
+"""``como remote``: launch headless runs on the Cloud Run job from your terminal."""
 
 from __future__ import annotations
 
 import os
 import subprocess
-import sys
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from pathlib import Path
 
 import click
 
 from como.config.settings import settings
-from como.remote.headless import (
-    DEFAULT_SANDBOX_MODE,
-    DEFAULT_TIMEOUT_SECONDS,
-    RUN_SUMMARY_FORMAT,
-    SUPPORTED_SANDBOX_MODES,
-    app_name,
-    attempt_task,
-    attempts_exit_code,
-    attempts_input_error,
-    attempts_input_warning,
-    attempts_notes,
-    attempts_table,
-    compare_commands,
-    detach_lines,
-    failed_attempt_result,
-    sandbox_mode_error,
-)
-from como.remote.image import repo_root_error
+from como.gui.backends import cloud_run_project
+from como.remote import cloud_run
 
-if TYPE_CHECKING:  # ``modal`` types only — the runtime import stays inside the helpers below.
-    import modal
-
-# What ``modal deploy`` is pointed at: the app module, by import path, so the deploy works from any
-# cwd inside the checkout (``modal deploy -m`` resolves it the way Python does).
-APP_MODULE = "como.remote.app"
-
-# The deploy is delegated to the modal CLI as a subprocess — its output (the build log, the printed
-# webhook URL, the ``✓ App deployed`` line) is the operator's, verbatim.
-DEPLOY_ARGV = ("modal", "deploy", "-m", APP_MODULE)
+DEPLOY_SCRIPT = Path("scripts") / "cloud-run-deploy.sh"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+# Only a URL is reachable from the cloud; a path on this machine is not.
+REPO_URL_PREFIXES = ("https://", "http://", "ssh://", "git@")
 
 
-def deployed_app_name() -> str:
-    """``como-headless-<env>`` for THIS laptop's ``como_ENV`` — what every subcommand targets.
-
-    Read from ``Settings`` rather than a constant, so ``como_ENV=prod como remote run`` reaches
-    the ``prod`` deployment and a plain one cannot (ADR-0021 §2). It is the same value the deploy
-    baked into that app's image, which is what makes "the launcher and the deployment agree" true by
-    construction instead of by convention.
-    """
-    return app_name(settings.como_env)
-
-
-def logs_argv() -> tuple[str, ...]:
-    """``modal app logs como-headless-<env>`` — this environment's deployment, not another's."""
-    return ("modal", "app", "logs", deployed_app_name())
-
-
-NOT_DEPLOYED_FORMAT = (
-    "como: the {app_name} app is not deployed, so there is nothing to run — run "
-    "`como remote deploy` once, then re-run this command ({error})."
-)
-NO_CREDENTIALS_FORMAT = (
-    "como: Modal credentials are missing or rejected — run `modal token set …` "
-    "(see .env.example) ({error})."
-)
-
-
-def deployed_run_task() -> modal.Function:
-    """The ``run_task`` published by ``como remote deploy`` — what every subcommand calls.
-
-    NOT an ephemeral app's Function: ``modal run`` tears its app down as soon as the entrypoint
-    returns, which would cancel every spawned call the moment ``--detach`` printed their ids. The
-    deployment outlives the launcher, which is what makes fire-and-forget real (ADR-0020 §1) — and
-    it is also the image every run shares, built once at deploy. The two ways this can fail are each
-    ONE friendly line: no deployment yet, or no Modal credentials on this machine.
-    """
-    import modal
-
-    name = deployed_app_name()
-    try:
-        return modal.Function.from_name(name, "run_task")
-    except modal.exception.NotFoundError as error:
+def _project() -> str:
+    project = cloud_run_project()
+    if not project:
         raise click.ClickException(
-            NOT_DEPLOYED_FORMAT.format(app_name=name, error=error)
-        ) from error
-    except modal.exception.AuthError as error:
-        raise click.ClickException(NO_CREDENTIALS_FORMAT.format(error=error)) from error
-
-
-def spawn_attempts(
-    function: modal.Function,
-    *,
-    task: str,
-    count: int,
-    repo: str | None,
-    sandbox_mode: str,
-    model: str | None,
-    timeout_seconds: int,
-    max_requests: int | None = None,
-) -> list[modal.FunctionCall]:
-    """Fire ``count`` independent ``run_task`` calls at the same task and return their handles.
-
-    No warm-up run and no stagger: the image is built once at deploy, so N cold spawns share it
-    instead of racing to build it. Each call gets its own gVisor container, its own Workspace, its
-    own ``como/<session-id>``.
-    """
-    text = attempt_task(task)
-    return [
-        function.spawn(
-            task=text,
-            repo=repo,
-            sandbox_mode=sandbox_mode,
-            model=model,
-            timeout_seconds=timeout_seconds,
-            max_requests=max_requests,
+            "no Google Cloud project; set CLOUD_RUN_PROJECT or run `gcloud config set project`."
         )
-        for _ in range(count)
-    ]
+    return project
 
 
-def collect_attempt(call: modal.FunctionCall, *, sandbox_mode: str) -> Mapping[str, object]:
-    """Wait for one attempt and return its payload — or a ``FAILED`` stand-in if it never returns."""
+def _overrides(
+    task: str, repo: str | None, model: str | None, max_requests: int | None
+) -> str:
+    if not task.strip():
+        raise click.UsageError("TASK is empty.")
+    if repo and not repo.startswith(REPO_URL_PREFIXES):
+        raise click.UsageError(
+            "--repo must be a git URL; Cloud Run cannot read local paths."
+        )
     try:
-        return call.get()
-    except Exception as error:  # a dead container must cost ONE row, not the whole table
-        return failed_attempt_result(error, sandbox_mode=sandbox_mode)
+        return cloud_run.env_overrides(
+            task, repo=repo, model=model, max_requests=max_requests
+        )
+    except ValueError as error:
+        raise click.UsageError(str(error)) from error
 
 
-def _echo_lines(lines: Sequence[str]) -> None:
-    for line in lines:
-        click.echo(line)
+def _start(overrides: str, project: str) -> str:
+    try:
+        execution = cloud_run.start_execution(overrides, project=project)
+    except RuntimeError as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"como: started {execution}", err=True)
+    return execution
 
 
-# --- the click surface -------------------------------------------------------------------------------
-
-_sandbox_mode_option = click.option(
-    "--sandbox-mode",
-    "sandbox_mode",
-    default=DEFAULT_SANDBOX_MODE,
-    show_default=True,
-    metavar="|".join(SUPPORTED_SANDBOX_MODES),
-    help="Where bash runs on Modal: none (the gVisor container itself; a --repo is cloned by the "
-    "harness and nothing ships back) or modal (a nested Modal Sandbox that hands a "
-    "como/<session-id> branch back). docker is rejected — no daemon on Modal.",
-)
-_repo_option = click.option(
-    "--repo", "repo", default=None, metavar="URL", help="Clone this repo for the run."
-)
-_model_option = click.option(
-    "--model", "model", default=None, metavar="ID", help="Override the provider's model id."
-)
-_timeout_option = click.option(
-    "--timeout-seconds",
-    "timeout_seconds",
-    default=DEFAULT_TIMEOUT_SECONDS,
-    show_default=True,
-    type=click.IntRange(min=1),
-    help="Kill the como process past this many seconds (the wall-clock ceiling).",
-)
-_max_requests_option = click.option(
-    "--max-requests",
-    "max_requests",
-    default=None,
-    type=click.IntRange(min=1),
-    metavar="N",
-    help="Stop the run after N model requests — como run --max-requests (the token ceiling).",
-)
+def _report(execution: str, project: str) -> bool:
+    """Wait for one execution, print its answer, and return whether it succeeded."""
+    try:
+        succeeded = cloud_run.wait_for_execution(execution, project=project)
+    except RuntimeError as error:
+        raise click.ClickException(str(error)) from error
+    logs = cloud_run.read_logs(execution, project=project)
+    click.echo(cloud_run.extract_answer(logs))
+    for line in logs.splitlines():
+        if "[handback]" in line:
+            click.echo(line, err=True)
+    click.echo(f"como: {execution} {'completed' if succeeded else 'failed'}", err=True)
+    return succeeded
 
 
-@click.group("remote")
+def _run_options(command: Callable[..., None]) -> Callable[..., None]:
+    """The options ``run`` and ``attempts`` share."""
+    for option in (
+        click.option(
+            "--detach", is_flag=True, help="Start and return without waiting."
+        ),
+        click.option(
+            "--max-requests",
+            type=click.IntRange(min=1),
+            metavar="N",
+            help="Stop the run after N model requests.",
+        ),
+        click.option("--model", metavar="ID", help="Override the Gemini model id."),
+    ):
+        command = option(command)
+    return command
+
+
+@click.group()
 def remote() -> None:
-    """Run como headlessly on Modal — deploy once, then run, fan out, or read the logs.
-
-    A remote run is ``como run`` executed in a gVisor container on the deployed
-    ``como-headless-<env>`` app (ADR-0020): same console script, same answer on stdout, plus a
-    session JSONL record and — with ``--sandbox-mode modal`` and a ``SANDBOX_GIT_TOKEN`` in the
-    secret — a ``como/<session-id>`` branch on origin. ``como_ENV`` picks WHICH deployment every
-    subcommand here talks to, deploy included (ADR-0021 §2). Runbook: running_the_code/04_deploy.md.
-    """
+    """Run como headlessly on Google Cloud Run: deploy once, then run or read logs."""
 
 
 @remote.command("deploy")
 def deploy() -> None:
-    """Build the image and publish the app (run once, and again after any como code change).
+    """Build the image and create or update the Cloud Run job and Phoenix service.
 
-    Delegates to ``modal deploy -m como.remote.app`` from this checkout — the modal CLI prints the
-    build log, the three Functions and the webhook URL. A nightly cron is registered when
-    ``como_NIGHTLY_CRON`` + ``como_NIGHTLY_TASK`` are exported in this shell (see the runbook);
-    without them the deploy carries no schedule.
+    Export GEMINI_API_KEY first. Export SANDBOX_GIT_TOKEN too if runs should push branches.
     """
-    checkout_error = repo_root_error()
-    if checkout_error is not None:
-        raise click.ClickException(checkout_error)
-    click.echo(
-        f"como: deploying {deployed_app_name()} (como_ENV={settings.como_env}).", err=True
+    if not (REPO_ROOT / DEPLOY_SCRIPT).is_file():
+        raise click.ClickException("deploy from a clone of the como repository.")
+    env = dict(os.environ)
+    env.setdefault("REGION", settings.cloud_run_region)
+    env.setdefault("JOB_NAME", settings.cloud_run_job)
+    env.setdefault("PHOENIX_SERVICE", settings.cloud_run_phoenix_service)
+    if settings.cloud_run_project:
+        env.setdefault("PROJECT_ID", settings.cloud_run_project)
+    result = subprocess.run(
+        ["bash", str(DEPLOY_SCRIPT)], cwd=REPO_ROOT, env=env, check=False
     )
-    # ``como_ENV`` is passed EXPLICITLY, not inherited: ``modal deploy`` re-imports the app module
-    # in a subprocess, which reads ``os.environ`` — and a value that came from this laptop's ``.env``
-    # reached ``Settings`` without ever landing there. Without this line, `como_ENV=prod` in a
-    # ``.env`` would name the app ``como-headless-prod`` on the launcher side and publish
-    # ``como-headless-local`` from the deploy side (ADR-0021 §3).
-    completed = subprocess.run(
-        list(DEPLOY_ARGV), check=False, env={**os.environ, "como_ENV": settings.como_env}
-    )
-    if completed.returncode:
-        sys.exit(completed.returncode)
+    if result.returncode != 0:
+        raise SystemExit(result.returncode)
 
 
 @remote.command("run")
 @click.argument("task")
-@_repo_option
-@_sandbox_mode_option
-@_model_option
-@_timeout_option
-@_max_requests_option
+@click.option("--repo", metavar="URL", help="Git repository to work on.")
+@_run_options
 def run(
     task: str,
     repo: str | None,
-    sandbox_mode: str,
     model: str | None,
-    timeout_seconds: int,
     max_requests: int | None,
+    detach: bool,
 ) -> None:
-    """Run ONE task on Modal, stream its answer, and exit with the run's own code.
-
-    The mode guard runs HERE first: ``--sandbox-mode docker`` costs one line on stderr and a
-    non-zero exit, with no container started and nothing billed (ADR-0020 §3).
-    """
-    mode_error = sandbox_mode_error(sandbox_mode)
-    if mode_error is not None:
-        raise click.ClickException(mode_error)
-
-    result = deployed_run_task().remote(
-        task=task,
-        repo=repo,
-        sandbox_mode=sandbox_mode,
-        model=model,
-        timeout_seconds=timeout_seconds,
-        max_requests=max_requests,
-    )
-    click.echo(result["answer"])
-    click.echo(RUN_SUMMARY_FORMAT.format(**result), err=True)
-    if result["exit_code"]:
-        sys.exit(int(result["exit_code"]))
+    """Run ONE task on Cloud Run and print its answer."""
+    overrides = _overrides(task, repo, model, max_requests)
+    project = _project()
+    execution = _start(overrides, project)
+    if detach:
+        click.echo(execution)
+        return
+    if not _report(execution, project):
+        raise SystemExit(1)
 
 
 @remote.command("attempts")
 @click.argument("task")
-@_repo_option
-@click.option(
-    "--attempts",
-    "attempts",
-    default=3,
-    show_default=True,
-    type=int,
-    help="How many independent attempts to spawn at the same task.",
-)
-@_sandbox_mode_option
-@_model_option
-@_timeout_option
-@_max_requests_option
-@click.option(
-    "--detach",
-    is_flag=True,
-    help="Print the function-call ids and exit; the deployed app keeps running without the laptop.",
-)
+@click.option("--repo", metavar="URL", required=True, help="Git repository to work on.")
+@click.option("--attempts", type=click.IntRange(min=1), default=3, show_default=True)
+@_run_options
 def attempts_command(
     task: str,
-    repo: str | None,
+    repo: str,
     attempts: int,
-    sandbox_mode: str,
     model: str | None,
-    timeout_seconds: int,
     max_requests: int | None,
     detach: bool,
 ) -> None:
-    """Fire N independent attempts at ONE task and compare the branches they ship (ADR-0020 §1).
+    """Run the same task several times in parallel, one execution each.
 
-    Every attempt is told not to push, so the Hand-back is the only ship path and the N branches are
-    named ``como/<session-id>`` and directly comparable. Default: wait for all N, print the table
-    and the diff commands. ``--detach``: print the N function-call ids and exit — the deployed app
-    keeps running without the laptop.
+    Each attempt pushes its own como/<session-id> branch if the job has SANDBOX_GIT_TOKEN.
     """
-    error = attempts_input_error(attempts=attempts, repo=repo, sandbox_mode=sandbox_mode)
-    if error is not None:
-        raise click.ClickException(error)
-    warning = attempts_input_warning(repo=repo, sandbox_mode=sandbox_mode)
-    if warning is not None:
-        click.echo(warning, err=True)
-
-    calls = spawn_attempts(
-        deployed_run_task(),
-        task=task,
-        count=attempts,
-        repo=repo,
-        sandbox_mode=sandbox_mode,
-        model=model,
-        timeout_seconds=timeout_seconds,
-        max_requests=max_requests,
-    )
-
+    overrides = _overrides(task, repo, model, max_requests)
+    project = _project()
+    executions = [_start(overrides, project) for _ in range(attempts)]
     if detach:
-        _echo_lines(detach_lines([call.object_id for call in calls], repo=repo))
+        click.echo("\n".join(executions))
         return
-
-    click.echo(f"como: waiting for {len(calls)} attempt(s) — they run in parallel.", err=True)
-    results = [collect_attempt(call, sandbox_mode=sandbox_mode) for call in calls]
-    click.echo(attempts_table(results))
-    _echo_lines([*attempts_notes(results), *compare_commands(results, repo=repo)])
-    exit_code = attempts_exit_code(results)
-    if exit_code:
-        sys.exit(exit_code)
+    results = [_report(execution, project) for execution in executions]
+    click.echo(f"como: {sum(results)}/{len(results)} attempts completed", err=True)
+    if not all(results):
+        raise SystemExit(1)
 
 
 @remote.command("logs")
-def logs() -> None:
-    """Tail this environment's deployed app logs — where every run's answer and summary line land.
-
-    ``como_ENV`` picks WHICH deployment (ADR-0021 §2): a plain invocation tails
-    ``como-headless-local``, ``como_ENV=prod como remote logs`` tails ``como-headless-prod``.
-    """
-    completed = subprocess.run(list(logs_argv()), check=False)
-    if completed.returncode:
-        sys.exit(completed.returncode)
+@click.argument("execution", required=False)
+def logs(execution: str | None) -> None:
+    """Print the logs of EXECUTION, or of the latest one."""
+    project = _project()
+    if execution is None:
+        listed = cloud_run.run_command(
+            cloud_run.latest_execution_argv(project=project), timeout=20.0
+        )
+        execution = (listed.stdout or "").strip()
+        if not execution:
+            raise click.ClickException("no executions found.")
+    text = cloud_run.read_logs(execution, project=project, attempts=1)
+    if not text:
+        raise click.ClickException(f"no logs found for {execution}.")
+    click.echo(text.rstrip())

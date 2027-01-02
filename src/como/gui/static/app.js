@@ -5,6 +5,7 @@ const state = {
   tools: [],
   agents: [],
   catalogView: "skills",
+  slashIndex: 0,
   providers: [],
   backend: "self_hosted",
   provider: "gemini",
@@ -21,6 +22,7 @@ const els = {
   catalog: document.getElementById("catalog"),
   railResizer: document.getElementById("rail-resizer"),
   task: document.getElementById("task"),
+  slashMenu: document.getElementById("slash-menu"),
   model: document.getElementById("model"),
   run: document.getElementById("run"),
   hint: document.getElementById("hint"),
@@ -148,6 +150,64 @@ function setCatalogView(view) {
   }
   renderCatalog();
   els.catalog.scrollTop = 0;
+}
+
+// Skills matching a lone "/word" in the task box, demos first.
+function slashMatches() {
+  const typed = els.task.value.match(/^\/(\S*)$/);
+  if (!typed) {
+    return [];
+  }
+  const query = typed[1].toLowerCase();
+  const isDemo = (skill) => skill.name.startsWith("demo-");
+  return state.skills
+    .filter((skill) => skill.name.toLowerCase().includes(query))
+    .sort((a, b) => isDemo(b) - isDemo(a));
+}
+
+function renderSlashMenu() {
+  const matches = slashMatches();
+  state.slashIndex = Math.min(Math.max(state.slashIndex, 0), Math.max(matches.length - 1, 0));
+  els.slashMenu.hidden = !matches.length;
+  els.slashMenu.innerHTML = "";
+  matches.forEach((skill, index) => {
+    const item = document.createElement("li");
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(index === state.slashIndex));
+    item.innerHTML = `<strong>/${escapeHtml(skill.name)}</strong><span>${escapeHtml(skill.description)}</span>`;
+    // pointerdown, not click: keep focus in the task box.
+    item.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      chooseSkill(skill);
+    });
+    els.slashMenu.appendChild(item);
+  });
+  els.slashMenu.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+}
+
+function chooseSkill(skill) {
+  els.task.value = `/${skill.name} `;
+  els.slashMenu.hidden = true;
+  els.task.focus();
+}
+
+function onSlashKey(event) {
+  if (els.slashMenu.hidden) {
+    return;
+  }
+  const matches = slashMatches();
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    state.slashIndex = (state.slashIndex + step + matches.length) % matches.length;
+    renderSlashMenu();
+  } else if (event.key === "Enter" || event.key === "Tab") {
+    chooseSkill(matches[state.slashIndex]);
+  } else if (event.key === "Escape") {
+    els.slashMenu.hidden = true;
+  } else {
+    return;
+  }
+  event.preventDefault();
 }
 
 function restoreRailWidth() {
@@ -424,6 +484,15 @@ els.composer.addEventListener("submit", async (event) => {
 
 els.refresh.addEventListener("click", async () => {
   await Promise.all([loadStatus(), loadJobs(), loadCatalog()]);
+});
+
+els.task.addEventListener("input", () => {
+  state.slashIndex = 0;
+  renderSlashMenu();
+});
+els.task.addEventListener("keydown", onSlashKey);
+els.task.addEventListener("blur", () => {
+  els.slashMenu.hidden = true;
 });
 
 for (const tab of document.querySelectorAll("[data-catalog]")) {

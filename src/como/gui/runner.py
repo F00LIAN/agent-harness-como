@@ -10,21 +10,21 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from como.config.settings import settings
 from como.gui.backends import cloud_run_project
 from como.gui.commands import run_command
 from como.gui.store import JobStore
 from como.gui.types import JobRecord
+from como.remote import cloud_run
+from como.remote.cloud_run import execution_finished
+from como.remote.cloud_run import extract_answer as extract_cloud_run_answer
 
 logger = logging.getLogger(__name__)
-
-CLOUD_RUN_POLL_S = 3.0
-CLOUD_RUN_LOG_LIMIT = 400
 
 
 def local_como_argv(job: JobRecord, summary_path: Path) -> list[str]:
     """``python -m como run`` argv for a self-hosted or Docker job."""
     argv = [sys.executable, "-m", "como", "run", "--summary-json", str(summary_path)]
+    argv.append("--remember")  # a GUI task is remembered like a REPL session
     if job.model:
         argv.extend(["--model", job.model])
     if job.backend == "docker" and job.repo:
@@ -44,149 +44,7 @@ def local_como_env(
 
 
 def cloud_run_env_vars(job: JobRecord) -> str:
-    """``gcloud --update-env-vars`` value. ``^|^`` keeps commas inside the task."""
-    if "|" in job.task or (job.repo and "|" in job.repo):
-        raise ValueError("Cloud Run tasks cannot contain '|'")
-    parts = [f"COMO_TASK={job.task}"]
-    if job.repo:
-        parts.append(f"SANDBOX_REPO={job.repo}")
-    return "^|^" + "|".join(parts)
-
-
-def cloud_run_execute_argv(job: JobRecord, *, project: str) -> list[str]:
-    """Start one Cloud Run execution and return immediately (``--async``)."""
-    return [
-        "gcloud",
-        "run",
-        "jobs",
-        "execute",
-        settings.cloud_run_job,
-        "--region",
-        settings.cloud_run_region,
-        "--project",
-        project,
-        "--update-env-vars",
-        cloud_run_env_vars(job),
-        "--async",
-        "--format",
-        "value(metadata.name)",
-    ]
-
-
-def cloud_run_describe_argv(execution: str, *, project: str) -> list[str]:
-    return [
-        "gcloud",
-        "run",
-        "jobs",
-        "executions",
-        "describe",
-        execution,
-        "--region",
-        settings.cloud_run_region,
-        "--project",
-        project,
-        "--format",
-        "json",
-    ]
-
-
-def cloud_run_logs_argv(execution: str, *, project: str) -> list[str]:
-    query = (
-        "resource.type=cloud_run_job AND "
-        f"resource.labels.job_name={settings.cloud_run_job} AND "
-        f'labels."run.googleapis.com/execution_name"={execution}'
-    )
-    return [
-        "gcloud",
-        "logging",
-        "read",
-        query,
-        "--project",
-        project,
-        "--order",
-        "asc",
-        "--limit",
-        str(CLOUD_RUN_LOG_LIMIT),
-        "--format",
-        "value(textPayload)",
-    ]
-
-
-def latest_execution_argv(*, project: str) -> list[str]:
-    return [
-        "gcloud",
-        "run",
-        "jobs",
-        "executions",
-        "list",
-        "--job",
-        settings.cloud_run_job,
-        "--region",
-        settings.cloud_run_region,
-        "--project",
-        project,
-        "--limit",
-        "1",
-        "--format",
-        "value(metadata.name)",
-    ]
-
-
-def extract_cloud_run_answer(logs: str) -> str:
-    """Best-effort answer: the last non-empty block that is not a harness log line."""
-    lines = [line.rstrip() for line in logs.splitlines()]
-    kept: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            if kept:
-                kept.append("")
-            continue
-        if stripped.startswith("Container called exit"):
-            break
-        if _looks_like_log_line(stripped):
-            continue
-        kept.append(line)
-    text = "\n".join(kept).strip()
-    return text
-
-
-def _looks_like_log_line(line: str) -> bool:
-    if line.startswith(("como:", "[sandbox]", "[handback]")):
-        return True
-    # ``2026-12-31 11:10:50,738 INFO ...``
-    if len(line) <= 24 or not line[0:4].isdigit():
-        return False
-    head = line[:36]
-    return (
-        " INFO " in head
-        or " WARNING " in head
-        or " ERROR " in head
-        or " DEBUG " in head
-    )
-
-
-def execution_finished(payload: Mapping[str, object]) -> tuple[bool, bool]:
-    """Return ``(finished, succeeded)`` from an executions describe JSON object."""
-    status = payload.get("status")
-    if not isinstance(status, dict):
-        return False, False
-    conditions = status.get("conditions")
-    if isinstance(conditions, list):
-        for condition in conditions:
-            if not isinstance(condition, dict):
-                continue
-            if condition.get("type") == "Completed":
-                state = str(condition.get("status", "")).lower()
-                if state == "true":
-                    return True, True
-                if state == "false":
-                    return True, False
-    succeeded = status.get("succeededCount")
-    failed = status.get("failedCount")
-    if succeeded or failed:
-        return True, bool(succeeded) and not failed
-    return False, False
+    return cloud_run.env_overrides(job.task, repo=job.repo, model=job.model)
 
 
 async def run_job(store: JobStore, job_id: str, *, cwd: Path) -> None:
@@ -280,23 +138,9 @@ async def _run_cloud_run(store: JobStore, job: JobRecord, *, cwd: Path) -> None:
     project = await asyncio.to_thread(cloud_run_project)
     if not project:
         raise RuntimeError("gcloud project is unset")
-    execute = await asyncio.to_thread(
-        run_command,
-        cloud_run_execute_argv(job, project=project),
-        timeout=60.0,
-        cwd=str(cwd),
+    execution = await asyncio.to_thread(
+        cloud_run.start_execution, cloud_run_env_vars(job), project=project
     )
-    if execute.returncode != 0:
-        detail = (execute.stderr or execute.stdout or "gcloud execute failed").strip()
-        raise RuntimeError(detail.splitlines()[0])
-    execution = (execute.stdout or "").strip()
-    if not execution:
-        listed = await asyncio.to_thread(
-            run_command, latest_execution_argv(project=project), timeout=20.0
-        )
-        execution = (listed.stdout or "").strip()
-    if not execution:
-        raise RuntimeError("Cloud Run started, but the execution name was empty")
     store.update(job.id, execution=execution)
     store.append_log(job.id, f"execution {execution}")
 
@@ -306,7 +150,7 @@ async def _run_cloud_run(store: JobStore, job: JobRecord, *, cwd: Path) -> None:
     while not finished:
         described = await asyncio.to_thread(
             run_command,
-            cloud_run_describe_argv(execution, project=project),
+            cloud_run.describe_argv(execution, project=project),
             timeout=20.0,
         )
         if described.returncode == 0 and described.stdout.strip():
@@ -318,7 +162,7 @@ async def _run_cloud_run(store: JobStore, job: JobRecord, *, cwd: Path) -> None:
                 finished, succeeded = execution_finished(payload)
         log_result = await asyncio.to_thread(
             run_command,
-            cloud_run_logs_argv(execution, project=project),
+            cloud_run.logs_argv(execution, project=project),
             timeout=20.0,
         )
         if log_result.returncode == 0:
@@ -327,7 +171,7 @@ async def _run_cloud_run(store: JobStore, job: JobRecord, *, cwd: Path) -> None:
                 logs = fresh
                 store.log_path(job.id).write_text(logs, encoding="utf-8")
         if not finished:
-            await asyncio.sleep(CLOUD_RUN_POLL_S)
+            await asyncio.sleep(cloud_run.POLL_S)
 
     # Logging can lag the execution. Retry a few times if the dump is still empty.
     if not logs.strip():
@@ -335,7 +179,7 @@ async def _run_cloud_run(store: JobStore, job: JobRecord, *, cwd: Path) -> None:
             await asyncio.sleep(2.0)
             log_result = await asyncio.to_thread(
                 run_command,
-                cloud_run_logs_argv(execution, project=project),
+                cloud_run.logs_argv(execution, project=project),
                 timeout=20.0,
             )
             if log_result.returncode == 0 and (log_result.stdout or "").strip():

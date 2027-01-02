@@ -71,6 +71,7 @@ def test_index_and_status(tmp_path: Path, monkeypatch) -> None:
     assert 'id="catalog"' in home.text
     assert 'id="catalog-personas"' in home.text
     assert 'id="catalog-demo"' in home.text
+    assert 'id="slash-menu"' in home.text
     assert 'id="task-summary"' in home.text
     assert 'id="repo"' not in home.text
     assert 'id="rail-resizer"' in home.text

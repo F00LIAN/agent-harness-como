@@ -127,6 +127,7 @@ def test_local_como_argv_docker_includes_repo(tmp_path: Path) -> None:
     )
     argv = local_como_argv(job, tmp_path / "summary.json")
     assert argv[-1] == "list files"
+    assert "--remember" in argv
     assert "--repo" in argv
     assert "--model" in argv
     env = local_como_env(job, {"PATH": "/bin"})

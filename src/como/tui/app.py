@@ -891,11 +891,8 @@ async def run_app(
             )
 
         # (2) Warm the executor against ``deps.cwd`` passed VERBATIM — re-deriving it would
-        # double-nest ``.como/sandbox``. Modal also uploads the Workspace here (own progress
-        # line). A warm-up failure degrades to the lazy path (the first op retries).
+        # double-nest ``.como/sandbox``. A warm-up failure degrades to the lazy path (the first op retries).
         emit_line(f"como - starting {settings.sandbox_mode} sandbox ({settings.sandbox_image})…")
-        if settings.sandbox_mode == "modal":
-            emit_line("como - uploading the workspace to the modal sandbox…")
         try:
             await warm_executor(deps.cwd)
         except Exception as exc:

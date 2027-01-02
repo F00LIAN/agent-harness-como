@@ -60,7 +60,7 @@ _TIMEOUT_EXIT = -signal.SIGKILL
 _SANDBOX_LOST_EXIT = 125
 _SANDBOX_LOST_NOTE = "The Cloud Run sandbox became unreachable — the session was lost."
 
-# The slim uv base ships no git and no gh; both are installed once per session sandbox.
+# The slim Python base ships no git and no gh; both are installed once per session sandbox.
 _GIT_INSTALL_CMD = (
     "apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates"
 )
